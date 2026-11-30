@@ -12,7 +12,7 @@ import {
   friendlyAuthError,
 } from "@/lib/auth";
 import { supabase } from "@/lib/supabase/client";
-import ChristmasTrim from "@/components/shared/ChristmasTrim";
+import ChristmasCap, { SeasonalText } from "@/components/shared/ChristmasTrim";
 import PoweredBy from "@/components/shared/PoweredBy";
 import { markLoginPromptsPending } from "@/lib/loginPrompts";
 
@@ -173,22 +173,17 @@ export default function LoginPage() {
             boxShadow: "0 32px 80px rgba(7,17,32,0.6), 0 0 0 1px rgba(201,168,76,0.18)",
           }}
         >
-          <ChristmasTrim animated />
+
           {/* Logo & School Crest */}
           <div className="flex justify-center mb-4 sm:mb-5">
-            <div
-              className="w-16 h-16 rounded-full p-1 flex items-center justify-center"
-              style={{
-                backgroundColor: "#071120",
-                boxShadow: "0 0 0 3px rgba(201,168,76,0.45), 0 4px 16px rgba(7,17,32,0.4)",
-              }}
-            >
+            <div className="relative mt-4 w-20 aspect-[328/396]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src="/assets/icons/logo.jpg"
                 alt="Gracemark Academy Crest"
-                className="w-full h-full object-cover rounded-full"
+                className="w-full h-full object-contain [clip-path:ellipse(49.8%_48.7%_at_50.2%_50.8%)]"
               />
+              <ChristmasCap />
             </div>
           </div>
 
@@ -196,7 +191,7 @@ export default function LoginPage() {
             className="font-serif text-center text-xl sm:text-2xl md:text-3xl font-bold mb-1 tracking-tight"
             style={{ color: "#071120" }}
           >
-            Gracemark Academy
+            <SeasonalText>Gracemark Academy</SeasonalText>
           </h1>
           <p
             className="text-center text-[11px] sm:text-xs font-semibold uppercase tracking-widest mb-4"

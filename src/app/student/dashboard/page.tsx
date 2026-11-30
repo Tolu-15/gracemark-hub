@@ -1,5 +1,6 @@
 "use client";
 
+import { SeasonalText } from "@/components/shared/ChristmasTrim";
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -219,7 +220,7 @@ export default function StudentDashboardPage() {
       <header className={`bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20 shrink-0`}>
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-            Welcome, {student ? student.name : <Skeleton className="h-6 w-44 align-middle" />}
+            <SeasonalText>Welcome</SeasonalText>, {student ? student.name : <Skeleton className="h-6 w-44 align-middle" />}
           </h1>
           <p className="text-sm text-slate-500 mt-1">
             Academic session:{" "}

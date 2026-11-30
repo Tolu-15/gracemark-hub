@@ -1,5 +1,6 @@
 "use client";
 
+import { SeasonalText } from "@/components/shared/ChristmasTrim";
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
@@ -112,7 +113,7 @@ export default function TeacherDashboardPage() {
           Teacher&apos;s Workspace
         </span>
         <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-          Welcome back, {teacherName}
+          <SeasonalText>Welcome</SeasonalText> back, {teacherName}
         </h2>
         <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
           Enter weekly scores, track daily AM/PM class attendance, and manage continuous assessment reports.

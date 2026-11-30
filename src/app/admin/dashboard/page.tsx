@@ -1,5 +1,6 @@
 "use client";
 
+import { SeasonalText } from "@/components/shared/ChristmasTrim";
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
@@ -82,7 +83,7 @@ export default function AdminDashboardPage() {
       {/* Top Welcome & KPI Header */}
       <div>
         <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
-          Welcome to the Admin Dashboard{adminName && `, ${adminName}`}
+          <SeasonalText>Welcome</SeasonalText> to the Admin Dashboard{adminName && `, ${adminName}`}
         </h2>
         <p className="text-sm text-slate-500 mt-1">
           Monitor academy metrics, academic cycles, and continuous assessment workflow.

@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { signOut } from "@/lib/auth";
-import ChristmasTrim from "./ChristmasTrim";
+import ChristmasCap from "./ChristmasTrim";
 import PoweredBy from "./PoweredBy";
 import NotificationBell from "./NotificationBell";
 import HelpButton from "./HelpButton";
@@ -127,13 +127,15 @@ export default function PortalLayout({
           style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}
         >
           <div className="portal-sidebar-brand flex items-center gap-3 min-w-0">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/assets/icons/logo.jpg"
-              alt="Gracemark Logo"
-              className="w-9 h-9 rounded-xl object-cover flex-shrink-0"
-              style={{ boxShadow: "0 0 0 2px rgba(201,168,76,0.5)" }}
-            />
+            <span className="relative shrink-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/assets/icons/logo.jpg"
+                alt="Gracemark Logo"
+                className="w-10 aspect-[328/396] object-contain [clip-path:ellipse(49.8%_48.7%_at_50.2%_50.8%)] flex-shrink-0"
+              />
+              <ChristmasCap />
+            </span>
             <div className="min-w-0">
               <h2
                 className="text-base font-bold tracking-tight leading-none"
@@ -306,12 +308,15 @@ export default function PortalLayout({
               </svg>
             </button>
             <div className="flex items-center gap-2 min-w-0">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/assets/icons/logo.jpg"
-                alt="Gracemark Logo"
-                className="w-7 h-7 rounded-lg object-cover shrink-0"
-              />
+              <span className="relative shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src="/assets/icons/logo.jpg"
+                  alt="Gracemark Logo"
+                  className="w-8 aspect-[328/396] object-contain [clip-path:ellipse(49.8%_48.7%_at_50.2%_50.8%)] shrink-0"
+                />
+                <ChristmasCap />
+              </span>
               <span className="font-bold text-sm tracking-tight text-white truncate">Gracemark</span>
               <span
                 className="text-[10px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider shrink-0"
@@ -389,7 +394,7 @@ export default function PortalLayout({
         )}
 
         <div className="portal-content flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          <ChristmasTrim />
+
           {children}
         </div>
 
