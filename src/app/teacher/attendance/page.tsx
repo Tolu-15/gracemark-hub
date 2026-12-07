@@ -1,5 +1,6 @@
 "use client";
 
+import { resolveAttendanceTotals } from "@/lib/attendanceTotals";
 import { isAttendanceWeekday } from "@/lib/attendanceDate";
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useState, useEffect, useCallback } from "react";
@@ -26,7 +27,6 @@ interface StudentAttendance extends DailyMarks, ManualTotals {
   expectedOpened: number | null;
   expectedPresent: number | null;
   dailyPresentCount: number;
-  dailyMarkedCount: number;
   hasDailyRecords: boolean;
 }
 
@@ -223,7 +223,6 @@ export default function TeacherAttendancePage() {
         timesOpened: number;
         timesPresent: number;
         dailyPresentCount?: number;
-        dailyMarkedCount?: number;
         hasDailyRecords?: boolean;
         savedSummaryOpened?: number | null;
         savedSummaryPresent?: number | null;
@@ -241,7 +240,6 @@ export default function TeacherAttendancePage() {
           expectedOpened: student.savedSummaryOpened ?? null,
           expectedPresent: student.savedSummaryPresent ?? null,
           dailyPresentCount: student.dailyPresentCount ?? 0,
-          dailyMarkedCount: student.dailyMarkedCount ?? 0,
           hasDailyRecords: student.hasDailyRecords ?? false,
         };
       });
@@ -695,9 +693,11 @@ export default function TeacherAttendancePage() {
               ) : (
                 students.map((s, idx) => {
                   const hasTermTotal = s.hasDailyRecords || s.expectedOpened !== null || changedManualTotals(s, s.savedTotals);
-                  const sessionsCounted = s.hasDailyRecords ? s.dailyMarkedCount : hasTermTotal ? s.timesOpened : 0;
-                  const pct = sessionsCounted > 0 ? Math.round((s.timesPresent / sessionsCounted) * 100) : null;
-                  const absent = Math.max(0, sessionsCounted - s.timesPresent);
+                  const { absent } = resolveAttendanceTotals({
+                    storedOpened: s.timesOpened, manualPresent: s.timesPresent,
+                  });
+                  const pct = hasTermTotal && s.timesOpened > 0
+                    ? Math.round((s.timesPresent / s.timesOpened) * 1000) / 10 : null;
                   const sessionsPresent = Number(s.am === true) + Number(s.pm === true);
                   const markedSessions = Number(s.am !== null) + Number(s.pm !== null);
                   const edited = Object.keys(changedDailyMarks(s, s.savedMarks)).length > 0;
@@ -794,7 +794,6 @@ export default function TeacherAttendancePage() {
                             >
                               {pct}%
                             </span>}
-                            {s.hasDailyRecords && <span className="block text-slate-500 mt-1">{sessionsCounted} marked</span>}
                           </td>
                           <td className="px-4 py-4 text-center">
                             {s.hasDailyRecords ? "Daily Register" : <div className="flex items-center justify-center gap-1.5">
