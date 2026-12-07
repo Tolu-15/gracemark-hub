@@ -22,6 +22,9 @@ import {
   PRResult,
   RawScores,
 } from "./gradingEngine";
+import { loadDailyAttendance } from "./dailyAttendance";
+import { resolveAttendanceTotals } from "./attendanceTotals";
+import { fetchAll } from "./fetchAll";
 import { getClassSubjects, getOptOuts } from "./subjectGroups";
 
 export type Milestone = "PR1" | "PR2" | "PR3" | "TR";
@@ -95,7 +98,7 @@ export interface StudentReport {
     rankedCount: number | null;
     principalRemark: string | null;
   };
-  attendance: { opened: number; present: number; absent: number } | null;
+  attendance: { opened: number; present: number; absent: number; unit?: "sessions" } | null;
   skills: { key: string; label: string; score: number | null }[] | null;
   skillsTotal: number | null;
   teacherRemark: string | null;
@@ -476,44 +479,74 @@ export async function buildClassReports(
 
   if (isTR) {
     const enrollIds = Array.from(enrollmentByStudent.values());
-    const [summRes, evalRes, termRes, recRes, sig] = await Promise.all([
+    const [summaries, evalRes, termRes, daily, sig] = await Promise.all([
       enrollIds.length
-        ? service.from("attendance_summaries").select("enrollment_id, times_opened, times_present, times_absent").eq("term", term).in("enrollment_id", enrollIds)
-        : Promise.resolve({ data: [] }),
+        ? fetchAll<{ enrollment_id: string; times_opened: number; times_present: number }>((from, to) =>
+            service.from("attendance_summaries").select("enrollment_id, times_opened, times_present")
+              .eq("term", term).in("enrollment_id", enrollIds).order("enrollment_id").range(from, to)
+          )
+        : Promise.resolve([]),
       enrollIds.length
         ? service.from("student_evaluations").select("*").eq("term", term).in("enrollment_id", enrollIds)
         : Promise.resolve({ data: [] }),
       sessionId
         ? service.from("academic_terms").select("school_days, school_days_managed, next_term_begins").eq("academic_session_id", sessionId).eq("term_code", term).maybeSingle()
         : Promise.resolve({ data: null }),
-      enrollIds.length
-        ? service.from("attendance_records").select("enrollment_id, am_present, pm_present").eq("term", term).in("enrollment_id", enrollIds)
-        : Promise.resolve({ data: [] }),
+      loadDailyAttendance(service, enrollIds, term),
       getLatestPrincipalSignature(service),
     ]);
+    if (termRes.error) throw termRes.error;
 
-    const studentByEnrollment = new Map(Array.from(enrollmentByStudent.entries()).map(([sid, eid]) => [eid, sid]));
-    const schoolTimesOpened = Number(termRes.data?.school_days) || null;
+    const termOpened = termRes.data?.school_days ?? null;
+    const managedOpened = termRes.data?.school_days_managed ? termOpened : null;
+    const summaryByEnrollment = new Map(summaries.map((summary) => [summary.enrollment_id, summary]));
+    const invalidTotals: string[] = [];
+    const incompleteMarks: string[] = [];
 
-    (summRes.data || []).forEach((a: any) => {
-      const sid = studentByEnrollment.get(a.enrollment_id);
-      if (!sid) return;
-      const opened = (termRes.data?.school_days_managed && schoolTimesOpened) || Number(a.times_opened) || 0;
-      const present = Number(a.times_present) || 0;
-      attendanceByStudent.set(sid, { opened, present, absent: Math.max(0, opened - present) });
-    });
-    const presentCounts = new Map<string, number>();
-    (recRes.data || []).forEach((r: any) => {
-      const sid = studentByEnrollment.get(r.enrollment_id);
-      if (!sid) return;
-      presentCounts.set(sid, (presentCounts.get(sid) || 0) + Number(Boolean(r.am_present)) + Number(Boolean(r.pm_present)));
-    });
-    presentCounts.forEach((present, sid) => {
-      if (!attendanceByStudent.has(sid) && schoolTimesOpened) {
-        attendanceByStudent.set(sid, { opened: schoolTimesOpened, present, absent: Math.max(0, schoolTimesOpened - present) });
+    for (const student of students) {
+      const enrollmentId = enrollmentByStudent.get(student.id);
+      if (!enrollmentId) continue;
+      const summary = summaryByEnrollment.get(enrollmentId);
+      const dailyPresent = daily.presentCounts.get(enrollmentId);
+      if (!summary && dailyPresent === undefined) continue;
+      const markedSessions = daily.markedCounts.get(enrollmentId);
+
+      const totals = resolveAttendanceTotals({
+        managedOpened,
+        termOpened,
+        storedOpened: summary?.times_opened,
+        manualPresent: summary?.times_present,
+        dailyPresent,
+        markedSessions,
+        sessionsRecorded: daily.sessionsRecorded,
+      });
+      const unit = dailyPresent !== undefined || managedOpened !== null ? "sessions" : undefined;
+      attendanceByStudent.set(student.id, { ...totals, unit });
+      if (Math.max(totals.present, markedSessions ?? 0) > totals.opened) {
+        invalidTotals.push(student.name);
+      } else if (markedSessions !== undefined && markedSessions < daily.sessionsRecorded) {
+        incompleteMarks.push(student.name);
       }
-    });
+    }
+    if (invalidTotals.length || (managedOpened !== null && daily.sessionsRecorded > managedOpened)) {
+      issues.push({
+        level: "block",
+        code: "attendance_exceeds_opened",
+        message: "Recorded attendance exceeds the term total. Review attendance sessions in Academic Setup before publishing.",
+        details: invalidTotals,
+      });
+    }
 
+    if (incompleteMarks.length) {
+      issues.push({
+        level: "warn",
+        code: "incomplete_daily_attendance",
+        message: "Some students have unrecorded marks for sessions taken by their class. Check the register before publishing.",
+        details: incompleteMarks,
+      });
+    }
+
+    const studentByEnrollment = new Map(Array.from(enrollmentByStudent, ([studentId, enrollmentId]) => [enrollmentId, studentId]));
     (evalRes.data || []).forEach((e: any) => {
       const sid = studentByEnrollment.get(e.enrollment_id);
       if (sid) evalByStudent.set(sid, e);

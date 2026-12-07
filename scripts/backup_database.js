@@ -29,10 +29,10 @@ const MISSING_TABLE_CODES = new Set(["PGRST205", "42P01"]);
 const EXCLUDE = new Set(["admin_otp_sessions"]);
 
 const FALLBACK_TABLES = [
-  "users", "students", "classes", "subjects", "academic_sessions", "terms",
+  "users", "students", "classes", "subjects", "academic_sessions", "academic_terms", "terms",
   "student_enrollments", "student_subject_enrollments", "teacher_assignments",
   "class_teacher_assignments", "subject_teacher_assignments", "attendance",
-  "attendance_records", "results", "published_snapshots", "cbt_exams",
+  "attendance_records", "attendance_summaries", "results", "result_snapshots", "published_snapshots", "cbt_exams",
   "cbt_submissions", "assessments", "assessment_submissions", "payment_invoices",
   "payment_records", "fee_structures", "portal_access_settings",
 ];

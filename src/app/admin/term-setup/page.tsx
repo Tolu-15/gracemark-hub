@@ -98,7 +98,7 @@ function TermSetupPage({ onChange }: { onChange: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const { res, json } = await api("/api/admin/term-setup", { method: "POST", body: JSON.stringify({ school_days: Number(days), next_term_begins: begins || null, acknowledge: ack }) });
+      const { res, json } = await api("/api/admin/term-setup", { method: "POST", body: JSON.stringify({ session: data.session, term: data.term, school_days: Number(days), next_term_begins: begins || null, acknowledge: ack }) });
       if (!res.ok || !json.ok) throw new Error(json.error || "Could not move to the next term.");
       setDone(`The school is now in ${json.label}.`);
       setAck(false);
@@ -123,7 +123,7 @@ function TermSetupPage({ onChange }: { onChange: () => void }) {
 
       <form onSubmit={saveCurrentDays} className="rounded-2xl border bg-white p-5">
         <label htmlFor="current-school-days" className="block text-sm font-bold">Attendance sessions opened (AM + PM)</label>
-        <p className="my-2 text-sm text-slate-600">{data.termLabel}, {data.session} · Applies to every class this term.</p>
+        <p className="my-2 text-sm text-slate-600">{data.termLabel}, {data.session} · Applies to every class this term. Count one session for each morning and each afternoon.</p>
         <div className="flex items-center gap-3">
           <input id="current-school-days" type="number" required min={1} max={250} step={1} value={currentDays}
             onChange={e => setCurrentDays(e.target.value)} className="w-24 rounded-lg border px-3 py-2" />
@@ -183,7 +183,7 @@ function TermSetupPage({ onChange }: { onChange: () => void }) {
               <input type="date" value={begins} onChange={(e) => setBegins(e.target.value)} className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg text-sm normal-case tracking-normal text-slate-800" />
             </label>
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Attendance sessions in {data.next!.label}
+              Attendance sessions in {data.next!.label} (AM + PM)
               <input type="number" min={1} max={250} value={days} onChange={(e) => setDays(e.target.value)} className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg text-sm normal-case tracking-normal text-slate-800" />
             </label>
           </div>

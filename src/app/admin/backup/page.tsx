@@ -96,7 +96,7 @@ export default function AdminBackupPage() {
     { name: "users", label: "Staff & User Profiles", desc: "Teachers, Admins, Staff IDs (Passcodes sanitized)" },
     { name: "class_teacher_assignments & subject_teacher_assignments", label: "Class & Subject Delegations", desc: "Teacher assignments per session and class arm" },
     { name: "fee_structures & payment_transactions", label: "School Finance & Payments", desc: "Receipt logs, transactions, balances" },
-    { name: "attendance & attendance_records", label: "School Attendance Registers", desc: "Daily morning/afternoon rolls, days present" },
+    { name: "attendance_records & attendance_summaries", label: "School Attendance Registers", desc: "Daily morning and afternoon marks and term totals" },
     { name: "promotions", label: "Annual Class Promotions", desc: "Historical promotion logs and alumni graduation" },
     { name: "school_settings", label: "Institution Branding & Signatures", desc: "Principal stamp, resumption dates, policies" },
   ];

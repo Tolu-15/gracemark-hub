@@ -458,7 +458,7 @@ export default function TeacherScoreEntryPage() {
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + (data.session?.access_token || "") }, body });
     } catch (error) {
       if (!isNetworkFailure(error)) throw error;
-      enqueue(data.session?.user.id, { url: "/api/results/save", method: "POST", body,
+      await enqueue(data.session?.user.id, { url: "/api/results/save", method: "POST", body,
         label: queueLabel });
       queued = true;
     }

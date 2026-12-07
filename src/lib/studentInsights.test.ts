@@ -114,6 +114,15 @@ describe("exam versus coursework", () => {
 describe("attendance", () => {
   const withAttendance = (present: number) => buildInsights(report({ ...failing(), attendance: { opened: 120, present, absent: 120 - present } }));
 
+  it("labels session-based attendance and keeps older values unit-neutral", () => {
+    const sessions = buildInsights(report({
+      attendance: { opened: 10, present: 9, absent: 1, unit: "sessions" },
+    })).sections.find((section) => section.id === "attendance")!;
+    assert.match(sessions.items[0], /9 of 10 attendance sessions/);
+    assert.match(withAttendance(84).sections.find((section) => section.id === "attendance")!.items[0], /84 of 120/);
+    assert.doesNotMatch(withAttendance(84).sections.find((section) => section.id === "attendance")!.items[0], /days|sessions/);
+  });
+
   it("calls poor attendance a serious problem and links it to weak subjects", () => {
     const a = withAttendance(84).sections.find((s) => s.id === "attendance")!;
     assert.equal(a.tone, "bad");

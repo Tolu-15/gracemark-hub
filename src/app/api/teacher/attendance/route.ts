@@ -1,30 +1,41 @@
 import { NextRequest, NextResponse } from "next/server";
 import { canManageClass, requireApiActor, ApiActor } from "@/lib/apiAuth";
-
+import { loadDailyAttendance } from "@/lib/dailyAttendance";
 import { isAttendanceWeekday } from "@/lib/attendanceDate";
-
-const DEFAULT_SCHOOL_DAYS = 120;
+import { resolveAttendanceTotals } from "@/lib/attendanceTotals";
+import { isTermCode } from "@/lib/serverContext";
+import { isTermEditable } from "@/lib/termPermissions";
 
 type Service = ApiActor["service"];
 
+const isMark = (value: unknown) => value === null || typeof value === "boolean";
+
+function isSessionCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function saveError(error: { code?: string; message: string }) {
+  switch (error.code) {
+    case "40001":
+    case "23514":
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    case "42501":
+      return NextResponse.json({ error: error.message }, { status: 403 });
+    case "22023":
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    default:
+      throw error;
+  }
+}
+
 /** Resolves the academic session row by name, falling back to the active session. */
 async function resolveSession(service: Service, name?: string | null) {
-  if (name) {
-    const { data } = await service
-      .from("academic_sessions")
-      .select("id, name, is_current")
-      .eq("name", name)
-      .limit(1)
-      .maybeSingle();
-    return data?.id ? data : null;
-  }
-  const { data: active } = await service
-    .from("academic_sessions")
-    .select("id, name, is_current")
-    .eq("is_current", true)
+  const query = service.from("academic_sessions").select("id, name, is_current");
+  const { data, error } = await (name ? query.eq("name", name) : query.eq("is_current", true))
     .limit(1)
     .maybeSingle();
-  return active?.id ? active : null;
+  if (error) throw error;
+  return data?.id ? data : null;
 }
 
 /**
@@ -58,32 +69,31 @@ async function loadEnrollments(service: Service, classId: string, sessionId: str
   if (!classStudents?.length) return [];
 
   const studentIds = classStudents.map((s: any) => s.id);
-  const { data: existingEnrollments, error: eErr } = await service
-    .from("student_enrollments")
-    .select("id, student_id, status, class_id")
-    .eq("academic_session_id", sessionId)
-    .in("student_id", studentIds);
-  if (eErr) throw eErr;
+  async function readEnrollments() {
+    const { data, error } = await service.from("student_enrollments")
+      .select("id, student_id, status, class_id")
+      .eq("academic_session_id", sessionId)
+      .in("student_id", studentIds);
+    if (error) throw error;
+    return new Map<string, { id: string; status: string }>(
+      (data || []).map((e) => [e.student_id, { id: e.id, status: e.class_id === classId ? e.status : "other class" }])
+    );
+  }
 
-  const byStudent = new Map<string, { id: string; status: string }>(
-    (existingEnrollments || []).map((e: any) => [e.student_id, { id: e.id, status: e.class_id === classId ? e.status : "other class" }])
-  );
-
-  const toCreate = classStudents.filter((s: any) => !byStudent.has(s.id));
+  let byStudent = await readEnrollments();
+  const toCreate = classStudents.filter((student) => !byStudent.has(student.id));
   if (toCreate.length) {
-    const { data: created, error: insErr } = await service
-      .from("student_enrollments")
-      .insert(
-        toCreate.map((s: any) => ({
-          student_id: s.id,
-          academic_session_id: sessionId,
-          class_id: classId,
-          status: "active",
-        }))
-      )
-      .select("id, student_id");
-    if (insErr) console.warn("Could not back-fill missing student_enrollments:", insErr);
-    (created || []).forEach((c: any) => byStudent.set(c.student_id, { id: c.id, status: "active" }));
+    const { error } = await service.from("student_enrollments").upsert(
+      toCreate.map((student) => ({
+        student_id: student.id,
+        academic_session_id: sessionId,
+        class_id: classId,
+        status: "active",
+      })),
+      { onConflict: "student_id,academic_session_id", ignoreDuplicates: true }
+    );
+    if (error) throw error;
+    byStudent = await readEnrollments();
   }
 
   return classStudents
@@ -114,6 +124,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "class_id is required." }, { status: 400 });
   }
 
+  if (!isTermCode(term)) {
+    return NextResponse.json({ error: "Select a valid academic term." }, { status: 400 });
+  }
+
   try {
     const session = await resolveSession(service, searchParams.get("session"));
     if (!session) {
@@ -133,35 +147,7 @@ export async function GET(req: NextRequest) {
     }
     const enrollmentIds = roster.map((r) => r.enrollmentId);
 
-    const dayMap: Record<string, { am: boolean; pm: boolean }> = {};
-    const counts: Record<string, { present: number; recorded: number }> = {};
-    const dates = new Set<string>();
-    const pageSize = 500;
-
-    // A class's term register can exceed PostgREST's default row limit.
-    for (let offset = 0; ; offset += pageSize) {
-      const { data: dailyRows, error: dailyErr } = await service
-        .from("attendance_records")
-        .select("enrollment_id, am_present, pm_present, date")
-        .in("enrollment_id", enrollmentIds)
-        .eq("term", term)
-        .order("enrollment_id")
-        .order("date")
-        .range(offset, offset + pageSize - 1);
-      if (dailyErr) throw dailyErr;
-
-      for (const row of dailyRows || []) {
-        if (!isAttendanceWeekday(row.date)) continue;
-        dates.add(row.date);
-        const count = (counts[row.enrollment_id] ||= { present: 0, recorded: 0 });
-        count.recorded += 1;
-        count.present += Number(row.am_present) + Number(row.pm_present);
-        if (row.date === date) {
-          dayMap[row.enrollment_id] = { am: row.am_present, pm: row.pm_present };
-        }
-      }
-      if (!dailyRows || dailyRows.length < pageSize) break;
-    }
+    const { dayMarks, presentCounts, markedCounts, dates, sessionsRecorded } = await loadDailyAttendance(service, enrollmentIds, term, date);
 
     const { data: summaries, error: sumErr } = await service
       .from("attendance_summaries")
@@ -173,26 +159,37 @@ export async function GET(req: NextRequest) {
     const summaryMap: Record<string, any> = {};
     (summaries || []).forEach((s: any) => (summaryMap[s.enrollment_id] = s));
 
-    const dailyRegisterOpen = isAttendanceWeekday(date);
     const students = roster.map((r) => {
-      const daily = dayMap[r.enrollmentId];
+      const daily = dayMarks.get(r.enrollmentId);
       const summary = summaryMap[r.enrollmentId];
-      const agg = counts[r.enrollmentId];
+      const dailyPresent = presentCounts.get(r.enrollmentId);
+      const dailyMarkedCount = markedCounts.get(r.enrollmentId);
 
-      const timesOpened = managedDays ?? (summary?.times_opened || termConfig?.school_days || dates.size * 2 || DEFAULT_SCHOOL_DAYS);
-      const timesPresent = summary?.times_present ?? (agg?.recorded ? agg.present : 0);
+      const { opened, present, absent } = resolveAttendanceTotals({
+        managedOpened: managedDays,
+        storedOpened: summary?.times_opened,
+        termOpened: termConfig?.school_days,
+        markedSessions: dailyMarkedCount,
+        sessionsRecorded,
+        dailyPresent,
+        manualPresent: summary?.times_present,
+      });
 
       return {
         student_id: r.studentId,
         name: r.name,
         admission_no: r.admissionNo,
-        am: daily?.am ?? dailyRegisterOpen,
-        pm: daily?.pm ?? dailyRegisterOpen,
-        timesPresent,
-        timesOpened,
-        timesAbsent: Math.max(0, timesOpened - timesPresent),
-        hasDailyRecords: Boolean(agg?.recorded),
-        dailyPresentCount: agg?.present ?? 0,
+        am: daily?.am ?? null,
+        pm: daily?.pm ?? null,
+        hasSavedDay: Boolean(daily),
+        timesPresent: present,
+        timesOpened: opened,
+        timesAbsent: absent,
+        savedSummaryOpened: summary?.times_opened ?? null,
+        savedSummaryPresent: summary?.times_present ?? null,
+        hasDailyRecords: dailyPresent !== undefined,
+        dailyPresentCount: dailyPresent ?? 0,
+        dailyMarkedCount: dailyMarkedCount ?? 0,
       };
     });
 
@@ -200,7 +197,7 @@ export async function GET(req: NextRequest) {
       ok: true,
       students,
       managedDays,
-      totalSessionsRecorded: dates.size * 2,
+      totalSessionsRecorded: sessionsRecorded,
       datesCount: dates.size,
     });
   } catch (err: any) {
@@ -222,6 +219,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid attendance request." }, { status: 400 });
+  }
   const { action, records = [], term, session, class_id } = body;
 
   if (action !== "save_daily" && action !== "save_summary") {
@@ -235,13 +235,15 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const activeTerm = records[0]?.term || term;
-    const classId = records[0]?.class_id || class_id;
-    if (!activeTerm || !classId) {
-      return NextResponse.json({ error: "term and class_id are required." }, { status: 400 });
+    const activeTerm = term ?? records[0]?.term;
+    const classId = class_id ?? records[0]?.class_id;
+    const sessionName = session ?? records[0]?.session;
+    if (!isTermCode(activeTerm) || typeof classId !== "string" || !classId ||
+        (sessionName != null && (typeof sessionName !== "string" || !sessionName))) {
+      return NextResponse.json({ error: "Select a valid term, class and academic session." }, { status: 400 });
     }
 
-    const sess = await resolveSession(service, records[0]?.session || session);
+    const sess = await resolveSession(service, sessionName);
     if (!sess) {
       return NextResponse.json({ error: "No academic session found." }, { status: 400 });
     }
@@ -249,75 +251,106 @@ export async function POST(req: NextRequest) {
     if (!(await canManageClass(authorization.actor, classId, sess.id))) {
       return NextResponse.json({ error: "Class teacher access required." }, { status: 403 });
     }
-    if (action === "save_daily" && records.some((record) => !isAttendanceWeekday(record?.date))) {
-      return NextResponse.json({ error: "Attendance can only be recorded Monday through Friday." }, { status: 400 });
-    }
-    const roster = await loadEnrollments(service, classId, sess.id, sess.is_current);
-    const enrollmentByStudent = new Map(roster.map((r) => [r.studentId, r.enrollmentId]));
-
-    const rows = records
-      .map((r: any) => ({ record: r, enrollmentId: enrollmentByStudent.get(r.student_id) }))
-      .filter((r: any) => r.enrollmentId);
-    if (rows.length !== records.length) {
-      return NextResponse.json(
-        { error: "Every student must belong to this class for the selected session." },
-        { status: 400 }
-      );
+    if (actor.role === "teacher") {
+      const { data: settings, error } = await service.from("app_settings")
+        .select("current_session,current_term").limit(1).maybeSingle();
+      if (error) throw error;
+      if (!settings || !(await isTermEditable(sess.name, activeTerm, service, settings.current_term, settings.current_session))) {
+        return NextResponse.json({ error: "This term is locked for teachers." }, { status: 403 });
+      }
     }
 
+    const studentIds = new Set<string>();
+    for (const record of records) {
+      if (!record || typeof record !== "object" || typeof record.student_id !== "string" ||
+          !record.student_id || studentIds.has(record.student_id) ||
+          (record.class_id != null && record.class_id !== classId) ||
+          (record.session != null && record.session !== sess.name) ||
+          (record.term != null && record.term !== activeTerm)) {
+        return NextResponse.json({ error: "Provide unique students from one class, session and term." }, { status: 400 });
+      }
+      studentIds.add(record.student_id);
+    }
 
+    const date = records[0].date;
     if (action === "save_daily") {
-      const daily = rows.map(({ record, enrollmentId }: any) => ({
-        enrollment_id: enrollmentId,
-        term: activeTerm,
-        date: record.date,
-        am_present: Boolean(record.am_present),
-        pm_present: Boolean(record.pm_present),
-        recorded_by: dbUserId,
-      }));
+      if (!isAttendanceWeekday(date) || records.some((record) => record.date !== date)) {
+        return NextResponse.json({ error: "Select one attendance date from Monday through Friday." }, { status: 400 });
+      }
+      for (const record of records) {
+        const hasAm = "am_present" in record;
+        const hasPm = "pm_present" in record;
+        const expectsAm = "expected_am" in record;
+        const expectsPm = "expected_pm" in record;
+        const validAm = (!hasAm || isMark(record.am_present)) &&
+          (!expectsAm || (hasAm && isMark(record.expected_am)));
+        const validPm = (!hasPm || isMark(record.pm_present)) &&
+          (!expectsPm || (hasPm && isMark(record.expected_pm)));
+        if ((!hasAm && !hasPm) || !validAm || !validPm) {
+          return NextResponse.json({ error: "Provide valid attendance marks and the saved value for each edited session." }, { status: 400 });
+        }
+        if (hasAm !== expectsAm || hasPm !== expectsPm) {
+          return NextResponse.json({ error: "Reload attendance and review the marks before saving from this tab." }, { status: 409 });
+        }
+      }
+    } else {
+      for (const record of records) {
+        const expected = "expected_opened" in record || "expected_present" in record;
+        const validExpected = (record.expected_opened === null && record.expected_present === null) ||
+          (isSessionCount(record.expected_opened) && isSessionCount(record.expected_present));
+        if (!expected) {
+          return NextResponse.json({ error: "Reload attendance and review the term totals before saving from this tab." }, { status: 409 });
+        }
+        if (!isSessionCount(record.times_opened) || record.times_opened > 250 ||
+            !isSessionCount(record.times_present) || record.times_present > record.times_opened ||
+            !validExpected) {
+          return NextResponse.json({ error: "Enter valid whole numbers for sessions opened and present." }, { status: 400 });
+        }
+      }
+    }
 
-      const { error: dailyErr } = await service
-        .from("attendance_records")
-        .upsert(daily, { onConflict: "enrollment_id,date" });
-      if (dailyErr) throw dailyErr;
+    const roster = await loadEnrollments(service, classId, sess.id, sess.is_current);
+    const enrollmentByStudent = new Map(roster.map((student) => [student.studentId, student.enrollmentId]));
+    const rows = records.map((record) => ({ record, enrollmentId: enrollmentByStudent.get(record.student_id) }));
+    if (rows.some((row) => !row.enrollmentId)) {
+      return NextResponse.json({ error: "Every student must belong to this class for the selected session." }, { status: 400 });
+    }
 
-      // The attendance_records trigger updates the summary in this same transaction.
-      return NextResponse.json({
-        ok: true,
-        message: `Daily register saved and synced for ${rows.length} students!`,
-        count: rows.length,
+    const scope = {
+      p_term: activeTerm,
+      p_session_id: sess.id,
+      p_class_id: classId,
+      p_teacher: actor.role === "teacher",
+    };
+    if (action === "save_daily") {
+      const { error } = await service.rpc("save_attendance_day", {
+        ...scope,
+        p_date: date,
+        p_recorded_by: dbUserId,
+        p_records: rows.map(({ record, enrollmentId }) => ({
+          enrollment_id: enrollmentId,
+          am_present: record.am_present,
+          pm_present: record.pm_present,
+          expected_am: record.expected_am,
+          expected_pm: record.expected_pm,
+        })),
       });
+      if (error) return saveError(error);
+      return NextResponse.json({ ok: true, count: rows.length });
     }
 
-    const { data: config, error: configError } = await service.from("academic_terms")
-      .select("school_days,school_days_managed").eq("academic_session_id", sess.id).eq("term_code", activeTerm).maybeSingle();
-    if (configError) throw configError;
-    if (config?.school_days_managed && rows.some(({ record }: any) => Number(record.times_opened) !== config.school_days)) {
-      return NextResponse.json({ error: "The admin changed school days. Reload attendance before saving." }, { status: 409 });
-    }
-    const summaries = rows.map(({ record, enrollmentId }: any) => {
-      const opened = Math.max(0, Number(record.times_opened) || DEFAULT_SCHOOL_DAYS);
-      const present = Math.min(opened, Math.max(0, Number(record.times_present) || 0));
-      return {
+    const { error } = await service.rpc("save_manual_attendance", {
+      ...scope,
+      p_records: rows.map(({ record, enrollmentId }) => ({
         enrollment_id: enrollmentId,
-        term: activeTerm,
-        times_opened: opened,
-        times_present: present,
-        times_absent: opened - present,
-        updated_at: new Date().toISOString(),
-      };
+        times_opened: record.times_opened,
+        times_present: record.times_present,
+        expected_opened: record.expected_opened,
+        expected_present: record.expected_present,
+      })),
     });
-
-    const { error: sumErr } = await service
-      .from("attendance_summaries")
-      .upsert(summaries, { onConflict: "enrollment_id,term" });
-    if (sumErr) throw sumErr;
-
-    return NextResponse.json({
-      ok: true,
-      message: `Term attendance summary saved for ${rows.length} students!`,
-      count: rows.length,
-    });
+    if (error) return saveError(error);
+    return NextResponse.json({ ok: true, count: rows.length });
   } catch (err: any) {
     console.error("POST /api/teacher/attendance error:", err);
     return NextResponse.json({ error: err.message || "Failed to save attendance." }, { status: 500 });

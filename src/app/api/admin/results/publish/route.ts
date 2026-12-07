@@ -40,10 +40,13 @@ export async function POST(req: NextRequest) {
   if (!session) return NextResponse.json({ ok: false, error: "No current session is set in settings." }, { status: 400 });
 
   try {
-    const { data: version, error: versionError } = await service.rpc("publication_version", {
-      p_class: class_id, p_session: session, p_term: term,
-    });
-    if (versionError) throw versionError;
+    const reportScope = { p_class: class_id, p_session: session, p_term: term };
+    const [versionResult, attendanceVersionResult] = await Promise.all([
+      service.rpc("publication_version", reportScope),
+      milestone === "TR" ? service.rpc("terminal_attendance_version", reportScope) : null,
+    ]);
+    if (versionResult.error) throw versionResult.error;
+    if (attendanceVersionResult?.error) throw attendanceVersionResult.error;
     const build = await buildClassReports(service, { classId: class_id, term, session, milestone });
 
     const blocking = build.issues.filter((i) => i.level === "block");
@@ -62,10 +65,19 @@ export async function POST(req: NextRequest) {
 
     await applyLevelWidePositions(service, build);
     const publishedAt = new Date().toISOString();
-    const { data: published, error } = await service.rpc("commit_publication", {
-      p_class: class_id, p_session: session, p_term: term, p_type: milestone, p_actor: dbUserId,
-      p_version: version, p_reports: build.reports, p_results: build.resultIds, p_at: publishedAt, p_recall: false,
-    });
+    const publication = {
+      ...reportScope,
+      p_actor: dbUserId,
+      p_version: versionResult.data,
+      p_reports: build.reports,
+      p_results: build.resultIds,
+      p_at: publishedAt,
+    };
+    const { data: published, error } = await (milestone === "TR"
+      ? service.rpc("commit_terminal_publication", {
+          ...publication, p_attendance_version: attendanceVersionResult?.data,
+        })
+      : service.rpc("commit_publication", { ...publication, p_type: milestone, p_recall: false }));
     if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 409 });
 
     if (milestone === "TR") {
