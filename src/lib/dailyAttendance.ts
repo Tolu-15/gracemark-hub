@@ -7,12 +7,14 @@ export async function loadDailyAttendance(
   term: string,
   selectedDate?: string | null
 ) {
-  const dayMarks = new Map<string, { am: boolean; pm: boolean }>();
+  const dayMarks = new Map<string, { am: boolean | null; pm: boolean | null }>();
   const presentCounts = new Map<string, number>();
+  const markedCounts = new Map<string, number>();
   const dates = new Set<string>();
+  const sessions = new Set<string>();
   const pageSize = 500;
 
-  if (!enrollmentIds.length) return { dayMarks, presentCounts, dates };
+  if (!enrollmentIds.length) return { dayMarks, presentCounts, markedCounts, dates, sessionsRecorded: 0 };
 
   for (let offset = 0; ; offset += pageSize) {
     const { data: rows, error } = await service
@@ -27,8 +29,15 @@ export async function loadDailyAttendance(
 
     for (const row of rows || []) {
       if (!isAttendanceWeekday(row.date)) continue;
+      const amMarked = typeof row.am_present === "boolean";
+      const pmMarked = typeof row.pm_present === "boolean";
+      const marked = Number(amMarked) + Number(pmMarked);
+      if (!marked) continue;
       dates.add(row.date);
-      const present = Number(row.am_present) + Number(row.pm_present);
+      if (amMarked) sessions.add(row.date + "/am");
+      if (pmMarked) sessions.add(row.date + "/pm");
+      const present = Number(row.am_present === true) + Number(row.pm_present === true);
+      markedCounts.set(row.enrollment_id, (markedCounts.get(row.enrollment_id) ?? 0) + marked);
       presentCounts.set(row.enrollment_id, (presentCounts.get(row.enrollment_id) ?? 0) + present);
       if (row.date === selectedDate) {
         dayMarks.set(row.enrollment_id, { am: row.am_present, pm: row.pm_present });
@@ -36,5 +45,5 @@ export async function loadDailyAttendance(
     }
     if (!rows || rows.length < pageSize) break;
   }
-  return { dayMarks, presentCounts, dates };
+  return { dayMarks, presentCounts, markedCounts, dates, sessionsRecorded: sessions.size };
 }

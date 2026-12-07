@@ -4,23 +4,89 @@ import { isAttendanceWeekday } from "@/lib/attendanceDate";
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useState, useEffect, useCallback } from "react";
 import { supabase, getAuthHeaders } from "@/lib/supabase/client";
-import { enqueue, isNetworkFailure } from "@/lib/offlineQueue";
+import { enqueue, flushQueue, getQueue, isNetworkFailure, type QueuedRequest } from "@/lib/offlineQueue";
 import OfflineQueueBanner from "@/components/shared/OfflineQueueBanner";
+import { useOfflineQueue } from "@/components/shared/useOfflineQueue";
+import { changedDailyMarks, changedManualTotals, type AttendanceMark, type DailyMarks, type ManualTotals } from "./draft";
 
-interface StudentAttendance {
+const ATTENDANCE_URL = "/api/teacher/attendance";
+
+interface AttendanceScope {
+  class_id: string;
+  term: string;
+  session: string;
+}
+
+interface StudentAttendance extends DailyMarks, ManualTotals {
   student_id: string;
   name: string;
   admission_no: string;
-  am: boolean;
-  pm: boolean;
-  savedAm: boolean;
-  savedPm: boolean;
-  hasSavedDay: boolean;
-  dailyEdited: boolean;
+  savedMarks: DailyMarks;
+  savedTotals: ManualTotals;
+  expectedOpened: number | null;
+  expectedPresent: number | null;
   dailyPresentCount: number;
+  dailyMarkedCount: number;
   hasDailyRecords: boolean;
-  timesPresent: number;
-  timesOpened: number;
+}
+
+function AttendanceMarkInput({ label, mark, disabled, onChange }: {
+  label: string;
+  mark: AttendanceMark;
+  disabled: boolean;
+  onChange: (mark: AttendanceMark) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={mark === null ? "" : String(mark)}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value === "" ? null : event.target.value === "true")}
+      className="px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800"
+    >
+      <option value="">Unrecorded</option>
+      <option value="true">Present</option>
+      <option value="false">Absent</option>
+    </select>
+  );
+}
+
+function restorePendingAttendance(
+  students: StudentAttendance[],
+  queue: QueuedRequest[],
+  scope: AttendanceScope,
+  date: string,
+) {
+  const byStudent = new Map(students.map((student) => [student.student_id, student]));
+  for (const request of queue) {
+    if (request.url !== ATTENDANCE_URL || request.method !== "POST" || request.lastError) continue;
+    try {
+      const { action, records } = JSON.parse(request.body);
+      for (const record of records || []) {
+        if (record.class_id !== scope.class_id || record.term !== scope.term || record.session !== scope.session) continue;
+        const student = byStudent.get(record.student_id);
+        if (!student) continue;
+        if (action === "save_daily" && record.date === date) {
+          const changesAm = "am_present" in record;
+          const changesPm = "pm_present" in record;
+          if (changesAm && !("expected_am" in record)) continue;
+          if (changesPm && !("expected_pm" in record)) continue;
+          if (changesAm) student.am = record.am_present;
+          if (changesPm) student.pm = record.pm_present;
+          student.savedMarks = { am: student.am, pm: student.pm };
+        }
+        if (action === "save_summary" && !student.hasDailyRecords && "expected_opened" in record && "expected_present" in record) {
+          student.timesOpened = record.times_opened;
+          student.timesPresent = record.times_present;
+          student.savedTotals = { timesOpened: student.timesOpened, timesPresent: student.timesPresent };
+          student.expectedOpened = student.timesOpened;
+          student.expectedPresent = student.timesPresent;
+        }
+      }
+    } catch {
+      // The queue banner reports requests that could not be replayed.
+    }
+  }
 }
 
 export default function TeacherAttendancePage() {
@@ -28,353 +94,320 @@ export default function TeacherAttendancePage() {
   const [selectedClass, setSelectedClass] = useState("");
   const [activeTab, setActiveTab] = useState<"summary" | "daily">("summary");
   
-  // Term and session state
-  const [currentSession, setCurrentSession] = useState("2026/2027");
-  const [currentTerm, setCurrentTerm] = useState("term2");
+  const [termInfo, setTermInfo] = useState<{ session: string; term: string; sessionId: string | null } | null>(null);
+  const [termError, setTermError] = useState(false);
+  const currentSession = termInfo?.session ?? "";
+  const currentTerm = termInfo?.term ?? "";
+  const currentSessionId = termInfo?.sessionId ?? null;
+  const [classesLoaded, setClassesLoaded] = useState(false);
+  const [classError, setClassError] = useState<string | null>(null);
   const [managedDays, setManagedDays] = useState<number | null>(null);
   const [defaultTimesOpened, setDefaultTimesOpened] = useState(120);
 
-  // Daily mode state
   const [selectedDate, setSelectedDate] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   });
 
   const dailyRegisterOpen = isAttendanceWeekday(selectedDate);
-
   const [students, setStudents] = useState<StudentAttendance[]>([]);
   const registerKey = JSON.stringify([selectedClass, selectedDate, currentTerm, currentSession]);
   const [loadedRegisterKey, setLoadedRegisterKey] = useState("");
   const [loading, setLoading] = useState(false);
-  const registerReady = registerKey === loadedRegisterKey && !loading;
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const registerReady = registerKey === loadedRegisterKey && !loading && !loadError;
   const hasManualTotals = students.some((student) => !student.hasDailyRecords);
-  const hasDailyEdits = students.some((student) => student.dailyEdited);
+  const hasSummaryEdits = students.some((student) => !student.hasDailyRecords && changedManualTotals(student, student.savedTotals));
+  const hasDailyEdits = students.some((student) => Object.keys(changedDailyMarks(student, student.savedMarks)).length > 0);
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  // Tags each loadAttendance() call so a slower, older request (previous class/date)
-  // can't resolve after a newer one and overwrite the screen with stale data.
-  const loadSeqRef = React.useRef(0);
+  const loadRequest = React.useRef<AbortController | null>(null);
+  const queue = useOfflineQueue();
+  const pendingAttendance = queue.filter((request) => request.url === ATTENDANCE_URL).length;
+  const previousPending = React.useRef(0);
 
-  // Fetch active term & session info
-  useEffect(() => {
-    async function fetchTermInfo() {
-      try {
-        const res = await fetch("/api/terms");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.ok) {
-            if (data.current_session) setCurrentSession(data.current_session);
-            if (data.current_term) setCurrentTerm(data.current_term);
-          }
-        }
-      } catch (err) {
-        console.warn("Could not fetch active term, using default session/term:", err);
+  const loadTermInfo = useCallback(async () => {
+    setTermError(false);
+    try {
+      const res = await fetch("/api/terms");
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.current_term || !data.current_session) {
+        throw new Error("Active academic term is unavailable.");
       }
+      setTermInfo({
+        session: data.current_session,
+        term: data.current_term,
+        sessionId: data.active_session_id ?? null,
+      });
+    } catch {
+      setTermError(true);
     }
-    fetchTermInfo();
   }, []);
 
+  useEffect(() => scheduleInitialLoad(loadTermInfo), [loadTermInfo]);
+
   const loadClasses = useCallback(async () => {
+    if (!currentSession) return;
+    setClassError(null);
+    setClassesLoaded(false);
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const user = sessionData?.session?.user;
-      if (!user) return;
+      if (!user) throw new Error("Sign in again to load your classes.");
 
-      const { data: profile } = await supabase
+      const { data: profile, error: profileError } = await supabase
         .from("users")
         .select("id")
         .eq("auth_id", user.id)
         .maybeSingle();
+      if (profileError) throw profileError;
+      const teacherIds = [...new Set([user.id, profile?.id || user.id])];
 
-      const teacherUid = profile?.id || user.id;
-      const idList = Array.from(new Set([user.id, teacherUid].filter(Boolean)));
+      let assignments = supabase
+        .from("class_teacher_assignments")
+        .select("class_id, classes(id, name)")
+        .in("teacher_user_id", teacherIds)
+        .eq("status", "active");
+      if (currentSessionId) assignments = assignments.eq("academic_session_id", currentSessionId);
 
-      // 1. Check class_teacher_assignments for active class teacher duties
-      let list: { id: string; name: string }[] = [];
-      try {
-        const { data: ctaData } = await supabase
-          .from("class_teacher_assignments")
-          .select("class_id, classes(id, name)")
-          .in("teacher_user_id", idList)
-          .eq("status", "active");
-
-        if (ctaData && ctaData.length > 0) {
-          const map = new Map<string, { id: string; name: string }>();
-          ctaData.forEach((a: any) => {
-            if (a.classes?.name) map.set(a.classes.id, a.classes);
-          });
-          list = Array.from(map.values());
-        }
-      } catch (ctaErr) {
-        console.warn("Could not query class_teacher_assignments, checking fallback:", ctaErr);
+      const [assigned, direct] = await Promise.all([
+        assignments,
+        supabase.from("classes").select("id, name").in("class_teacher_id", teacherIds),
+      ]);
+      if (assigned.error && direct.error) throw assigned.error;
+      const byId = new Map<string, { id: string; name: string }>();
+      for (const row of assigned.data ?? []) {
+        const cls = Array.isArray(row.classes) ? row.classes[0] : row.classes;
+        if (cls?.name) byId.set(cls.id, cls);
       }
+      for (const cls of direct.data ?? []) byId.set(cls.id, cls);
 
-      // 2. Fallback to classes where class_teacher_id is this user
-      if (!list.length) {
-        const { data: ctClasses } = await supabase
-          .from("classes")
-          .select("id, name")
-          .in("class_teacher_id", idList);
-        if (ctClasses && ctClasses.length > 0) {
-          list = ctClasses;
-        }
-      }
-
+      const list = [...byId.values()];
       setClasses(list);
-      if (list.length > 0 && !selectedClass) {
-        setSelectedClass(list[0].id);
-      }
-    } catch (err) {
-      console.error("Load teacher classes error:", err);
+      setSelectedClass((current) => byId.has(current) ? current : list[0]?.id || "");
+      setClassesLoaded(true);
+    } catch {
+      setClassError("Could not load your classes.");
     }
-  }, [selectedClass]);
+  }, [currentSession, currentSessionId]);
 
   const loadAttendance = useCallback(async () => {
-    if (!selectedClass) return;
-    const seq = ++loadSeqRef.current;
+    if (!selectedClass || !currentTerm || !currentSession) return;
+    loadRequest.current?.abort();
+    const request = new AbortController();
+    loadRequest.current = request;
     setLoading(true);
+    setLoadError(null);
     try {
-      const q = `/api/teacher/attendance?class_id=${encodeURIComponent(selectedClass)}&term=${encodeURIComponent(currentTerm)}&session=${encodeURIComponent(currentSession)}&date=${encodeURIComponent(selectedDate)}`;
-      const res = await fetch(q, { headers: await getAuthHeaders() });
-      if (!res.ok) {
-        throw new Error("Failed to load attendance from server.");
-      }
+      const query = new URLSearchParams({
+        class_id: selectedClass, term: currentTerm, session: currentSession, date: selectedDate,
+      });
+      const res = await fetch(`${ATTENDANCE_URL}?${query}`, {
+        headers: await getAuthHeaders(),
+        signal: request.signal,
+      });
       const data = await res.json();
-      // A newer loadAttendance() call (class/date changed again) already took over.
-      if (loadSeqRef.current !== seq) return;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Failed to load attendance.");
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (request.signal.aborted) return;
+
       setManagedDays(data.managedDays ?? null);
-      if (data.students && data.students.length > 0) {
-        const serverOpened = Number(data.students[0]?.timesOpened) || 120;
-        setDefaultTimesOpened(serverOpened);
-        setStudents(
-          data.students.map((s: any) => ({
-            student_id: s.student_id,
-            name: s.name,
-            admission_no: s.admission_no,
-            am: s.am ?? false,
-            pm: s.pm ?? false,
-            savedAm: s.am ?? false,
-            savedPm: s.pm ?? false,
-            hasSavedDay: s.hasSavedDay ?? false,
-            dailyEdited: false,
-            dailyPresentCount: s.dailyPresentCount ?? 0,
-            hasDailyRecords: s.hasDailyRecords ?? false,
-            timesPresent: s.timesPresent ?? 0,
-            timesOpened: Number(s.timesOpened) || serverOpened,
-          }))
-        );
-      } else {
-        setStudents([]);
-      }
+      const serverOpened = data.managedDays ?? data.students?.[0]?.timesOpened ?? 120;
+      setDefaultTimesOpened(serverOpened);
+      const nextStudents: StudentAttendance[] = (data.students || []).map((student: {
+        student_id: string;
+        name: string;
+        admission_no: string;
+        am: AttendanceMark;
+        pm: AttendanceMark;
+        timesOpened: number;
+        timesPresent: number;
+        dailyPresentCount?: number;
+        dailyMarkedCount?: number;
+        hasDailyRecords?: boolean;
+        savedSummaryOpened?: number | null;
+        savedSummaryPresent?: number | null;
+      }) => {
+        const savedMarks = { am: student.am ?? null, pm: student.pm ?? null };
+        const savedTotals = { timesPresent: student.timesPresent ?? 0, timesOpened: student.timesOpened ?? serverOpened };
+        return {
+          student_id: student.student_id,
+          name: student.name,
+          admission_no: student.admission_no,
+          ...savedMarks,
+          ...savedTotals,
+          savedMarks,
+          savedTotals,
+          expectedOpened: student.savedSummaryOpened ?? null,
+          expectedPresent: student.savedSummaryPresent ?? null,
+          dailyPresentCount: student.dailyPresentCount ?? 0,
+          dailyMarkedCount: student.dailyMarkedCount ?? 0,
+          hasDailyRecords: student.hasDailyRecords ?? false,
+        };
+      });
+      restorePendingAttendance(
+        nextStudents, getQueue(sessionData.session?.user.id),
+        { class_id: selectedClass, term: currentTerm, session: currentSession }, selectedDate,
+      );
+      setStudents(nextStudents);
       setLoadedRegisterKey(registerKey);
-    } catch (err: any) {
-      console.error("Load attendance error:", err);
-      if (loadSeqRef.current === seq) {
-        setSaveStatus({
-          type: "error",
-          text: `Error loading attendance: ${err.message || "Unknown error"}`,
-        });
+    } catch (err) {
+      if (!request.signal.aborted) {
+        setLoadError(err instanceof Error ? err.message : "Failed to load attendance.");
       }
     } finally {
-      if (loadSeqRef.current === seq) setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [selectedClass, selectedDate, currentTerm, currentSession, registerKey]);
 
   useEffect(() => scheduleInitialLoad(loadClasses), [loadClasses]);
 
-  useEffect(() => scheduleInitialLoad(loadAttendance), [loadAttendance]);
+  useEffect(() => {
+    const cancel = scheduleInitialLoad(loadAttendance);
+    return () => {
+      cancel();
+      loadRequest.current?.abort();
+    };
+  }, [loadAttendance]);
 
-  // Bulk-mark the selected date only.
-  function handleMarkAllDaily(present: boolean) {
-    setStudents((prev) =>
-      prev.map((s) => ({
-        ...s,
-        am: present,
-        pm: present,
-        dailyEdited: !s.hasSavedDay || s.savedAm !== present || s.savedPm !== present,
-      }))
-    );
+  useEffect(() => {
+    const synced = previousPending.current > 0 && pendingAttendance === 0;
+    previousPending.current = pendingAttendance;
+    if (synced && !saving && !hasDailyEdits && !hasSummaryEdits) return scheduleInitialLoad(loadAttendance);
+  }, [pendingAttendance, saving, hasDailyEdits, hasSummaryEdits, loadAttendance]);
+
+  useEffect(() => {
+    if (!hasDailyEdits && !hasSummaryEdits) return;
+    function protectDraft(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", protectDraft);
+    return () => window.removeEventListener("beforeunload", protectDraft);
+  }, [hasDailyEdits, hasSummaryEdits]);
+
+  function changeRegister(change: () => void) {
+    if ((hasDailyEdits || hasSummaryEdits) && !window.confirm("Discard unsaved attendance changes?")) return;
+    setSaveStatus(null);
+    setStudents((previous) => previous.map((student) => ({ ...student, ...student.savedMarks, ...student.savedTotals })));
+    change();
+  }
+
+  function markAllSessions(marks: Partial<DailyMarks>) {
+    setStudents((previous) => previous.map((student) => ({ ...student, ...marks })));
   }
 
   function resetDay() {
-    setStudents((prev) => prev.map((s) => ({
-      ...s,
-      am: s.savedAm,
-      pm: s.savedPm,
-      dailyEdited: false,
-    })));
+    setStudents((previous) => previous.map((student) => ({ ...student, ...student.savedMarks })));
   }
 
-  function markSession(studentId: string, session: "am" | "pm", present: boolean) {
-    setStudents((prev) => prev.map((student) => {
-      if (student.student_id !== studentId) return student;
-      const marked = { ...student, [session]: present };
-      return {
-        ...marked,
-        dailyEdited: !student.hasSavedDay || marked.am !== student.savedAm || marked.pm !== student.savedPm,
-      };
+  function markSession(studentId: string, session: "am" | "pm", mark: AttendanceMark) {
+    setStudents((previous) => previous.map((student) =>
+      student.student_id === studentId ? { ...student, [session]: mark } : student
+    ));
+  }
+
+  function handleMarkAllFullSummary() {
+    setStudents((previous) => previous.map((student) =>
+      student.hasDailyRecords ? student : { ...student, timesPresent: student.timesOpened }
+    ));
+  }
+
+  function handleSetClassTimesOpened(timesOpened: number) {
+    setDefaultTimesOpened(timesOpened);
+    setStudents((previous) => previous.map((student) => student.hasDailyRecords ? student : {
+      ...student,
+      timesOpened,
+      timesPresent: Math.min(student.timesPresent, timesOpened),
     }));
   }
 
-  // Summary Mode: Batch set all students to full attendance
-  function handleMarkAllFullSummary() {
-    setStudents((prev) =>
-      prev.map((s) => s.hasDailyRecords ? s : ({
-        ...s,
-        timesPresent: s.timesOpened,
-      }))
-    );
+  function editManualTotals(studentId: string, changes: Partial<ManualTotals>) {
+    setStudents((previous) => previous.map((student) => student.student_id === studentId
+      ? { ...student, ...changes } : student));
   }
 
-  // Summary Mode: Apply a global Times Opened to all students
-  function handleSetClassTimesOpened(newOpened: number) {
-    setDefaultTimesOpened(newOpened);
-    setStudents((prev) =>
-      prev.map((s) => s.hasDailyRecords ? s : ({
-        ...s,
-        timesOpened: newOpened,
-        timesPresent: Math.min(s.timesPresent, newOpened),
-      }))
-    );
-  }
+  async function saveAttendance(mode: "daily" | "summary") {
+    if (saving || !registerReady) return;
+    const scope = { class_id: selectedClass, term: currentTerm, session: currentSession };
+    const records = mode === "daily"
+      ? students.flatMap((student) => {
+          const patch = changedDailyMarks(student, student.savedMarks);
+          return Object.keys(patch).length
+            ? [{ student_id: student.student_id, ...scope, date: selectedDate, ...patch }]
+            : [];
+        })
+      : students.filter((student) => !student.hasDailyRecords && changedManualTotals(student, student.savedTotals))
+          .map((student) => ({
+            student_id: student.student_id,
+            ...scope,
+            times_opened: student.timesOpened,
+            times_present: student.timesPresent,
+            expected_opened: student.expectedOpened,
+            expected_present: student.expectedPresent,
+          }));
+    if (!records.length || (mode === "daily" && !dailyRegisterOpen)) return;
 
-  // Save Daily Register (via secure API)
-  async function handleSaveDaily() {
-    if (!registerReady || !hasDailyEdits || !dailyRegisterOpen) return;
     setSaving(true);
     setSaveStatus(null);
-
-    const { data: sessionData } = await supabase.auth.getSession();
-    const userId = sessionData?.session?.user?.id;
-    const body = JSON.stringify({
-      action: "save_daily",
-      records: students.filter((s) => s.dailyEdited).map((s) => ({
-        student_id: s.student_id,
-        class_id: selectedClass,
-        term: currentTerm,
-        session: currentSession,
-        date: selectedDate,
-        am_present: !!s.am,
-        pm_present: !!s.pm,
-        recorded_by: userId || null,
-      })),
-      term: currentTerm,
-      session: currentSession,
-      class_id: selectedClass,
-    });
+    const method = "POST";
+    const body = JSON.stringify({ action: mode === "daily" ? "save_daily" : "save_summary", records, ...scope });
+    const label = mode === "daily" ? `Daily attendance — ${selectedDate}` : `Term attendance summary — ${currentTerm}`;
+    const saveBaseline = () => {
+      const editedStudents = new Set(records.map((record) => record.student_id));
+      setStudents((previous) => previous.map((student) => {
+        if (!editedStudents.has(student.student_id)) return student;
+        return mode === "daily"
+          ? { ...student, savedMarks: { am: student.am, pm: student.pm } }
+          : {
+              ...student,
+              savedTotals: { timesOpened: student.timesOpened, timesPresent: student.timesPresent },
+              expectedOpened: student.timesOpened,
+              expectedPresent: student.timesPresent,
+            };
+      }));
+    };
 
     try {
-      const res = await fetch("/api/teacher/attendance", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
-        body,
-      });
+      const { data: sessionData } = await supabase.auth.getSession();
+      const userId = sessionData.session?.user.id;
+      if (!userId) throw new Error("Sign in again to save attendance.");
 
-      const resJson = await res.json();
-      if (!res.ok) {
-        throw new Error(resJson.error || "Failed to save daily register.");
-      }
-
-      setSaveStatus({
-        type: "success",
-        text: `Daily register for ${selectedDate} saved! Term totals automatically synced.`,
-      });
-      setTimeout(() => setSaveStatus(null), 4000);
-      loadAttendance();
-    } catch (err: any) {
-      console.error("Save daily attendance error:", err);
-      if (isNetworkFailure(err)) {
-        try {
-          enqueue(userId, { url: "/api/teacher/attendance", method: "POST", body, label: `Daily attendance — ${selectedDate}` });
-        } catch {
-          setSaveStatus({ type: "error", text: "The offline register could not be saved on this device. Keep this page open and retry." });
-          return;
-        }
-        setSaveStatus({
-          type: "success",
-          text: `You're offline — the daily register for ${selectedDate} was saved and will sync automatically once you're back online.`,
-        });
-        setTimeout(() => setSaveStatus(null), 6000);
-      } else {
-        setSaveStatus({
-          type: "error",
-          text: `Error saving daily register: ${err.message || "Unknown error"}`,
-        });
-      }
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // Save Term Summary (via secure API, strictly omitting days_opened/days_present to prevent schema errors)
-  async function handleSaveSummary() {
-    if (!registerReady || !hasManualTotals) return;
-    setSaving(true);
-    setSaveStatus(null);
-
-    const { data: sessionData } = await supabase.auth.getSession();
-    const userId = sessionData?.session?.user?.id;
-    const payload = students.filter((s) => !s.hasDailyRecords).map((s) => {
-      const opened = Math.max(0, s.timesOpened || defaultTimesOpened);
-      const present = Math.min(opened, Math.max(0, s.timesPresent || 0));
-      const absent = Math.max(0, opened - present);
-      return {
-        student_id: s.student_id,
-        class_id: selectedClass,
-        term: currentTerm,
-        session: currentSession,
-        times_opened: opened,
-        times_present: present,
-        times_absent: absent,
-        recorded_by: userId || null,
+      const queueSave = async () => {
+        await enqueue(userId, { url: ATTENDANCE_URL, method, body, label });
+        saveBaseline();
+        setSaveStatus({ type: "success", text: "Attendance is saved on this device and waiting to sync." });
       };
-    });
-    const body = JSON.stringify({
-      action: "save_summary",
-      records: payload,
-      term: currentTerm,
-      session: currentSession,
-      class_id: selectedClass,
-    });
 
-    try {
-      const res = await fetch("/api/teacher/attendance", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
-        body,
-      });
-
-      const resJson = await res.json();
-      if (!res.ok) {
-        throw new Error(resJson.error || "Failed to save summary.");
+      if (!navigator.onLine || getQueue(userId).some((request) => request.url === ATTENDANCE_URL)) {
+        await queueSave();
+        if (navigator.onLine) {
+          await flushQueue();
+          await loadAttendance();
+        }
+        return;
       }
 
+      const headers = { "Content-Type": "application/json", ...(await getAuthHeaders()) };
+      let res: Response;
+      try {
+        res = await fetch(ATTENDANCE_URL, { method, headers, body });
+      } catch (err) {
+        if (!isNetworkFailure(err)) throw err;
+        await queueSave();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok !== true) throw new Error(data.error || "Failed to save attendance.");
+
+      saveBaseline();
       setSaveStatus({
         type: "success",
-        text: `Term attendance summary saved! Report cards will immediately reflect these totals.`,
+        text: mode === "daily" ? `Daily register for ${selectedDate} saved.` : "Term attendance summary saved.",
       });
-      setTimeout(() => setSaveStatus(null), 4500);
-      loadAttendance();
-    } catch (err: any) {
-      console.error("Save summary attendance error:", err);
-      if (isNetworkFailure(err)) {
-        try {
-          enqueue(userId, { url: "/api/teacher/attendance", method: "POST", body, label: `Term attendance summary — ${currentTerm}` });
-        } catch {
-          setSaveStatus({ type: "error", text: "The offline summary could not be saved on this device. Keep this page open and retry." });
-          return;
-        }
-        setSaveStatus({
-          type: "success",
-          text: `You're offline — the term attendance summary was saved and will sync automatically once you're back online.`,
-        });
-        setTimeout(() => setSaveStatus(null), 6000);
-      } else {
-        setSaveStatus({
-          type: "error",
-          text: `Error saving summary: ${err.message || "Unknown error"}`,
-        });
-      }
+      await loadAttendance();
+    } catch (err) {
+      setSaveStatus({ type: "error", text: err instanceof Error ? err.message : "Failed to save attendance." });
     } finally {
       setSaving(false);
     }
@@ -406,7 +439,8 @@ export default function TeacherAttendancePage() {
           <div className="flex items-center bg-slate-100 p-1 rounded-xl">
             <button
               type="button"
-              onClick={() => setActiveTab("summary")}
+              disabled={saving}
+              onClick={() => activeTab !== "summary" && changeRegister(() => setActiveTab("summary"))}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === "summary"
                   ? "bg-white text-slate-900 shadow-xs"
@@ -417,7 +451,8 @@ export default function TeacherAttendancePage() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("daily")}
+              disabled={saving}
+              onClick={() => activeTab !== "daily" && changeRegister(() => setActiveTab("daily"))}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === "daily"
                   ? "bg-white text-slate-900 shadow-xs"
@@ -430,8 +465,8 @@ export default function TeacherAttendancePage() {
 
           <button
             type="button"
-            onClick={activeTab === "summary" ? handleSaveSummary : handleSaveDaily}
-            disabled={saving || !registerReady || students.length === 0 || (activeTab === "daily" ? !dailyRegisterOpen || !hasDailyEdits : !hasManualTotals)}
+            onClick={() => void saveAttendance(activeTab)}
+            disabled={saving || !registerReady || students.length === 0 || (activeTab === "daily" ? !dailyRegisterOpen || !hasDailyEdits : !hasSummaryEdits)}
             className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-2"
           >
             {saving ? (
@@ -454,6 +489,7 @@ export default function TeacherAttendancePage() {
       {/* Notifications */}
       {saveStatus && (
         <div
+          role={saveStatus.type === "error" ? "alert" : "status"}
           className={`p-3.5 rounded-xl text-xs font-semibold flex items-center gap-2 ${
             saveStatus.type === "error"
               ? "bg-rose-50 text-rose-700 border border-rose-200"
@@ -462,6 +498,15 @@ export default function TeacherAttendancePage() {
         >
           <span>{saveStatus.type === "error" ? "⚠️" : "✓"}</span>
           <span>{saveStatus.text}</span>
+          {saveStatus.type === "error" && (
+            <button
+              type="button"
+              className="underline"
+              onClick={() => changeRegister(() => void loadAttendance())}
+            >
+              Reload attendance
+            </button>
+          )}
         </div>
       )}
 
@@ -469,13 +514,14 @@ export default function TeacherAttendancePage() {
       <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex flex-col gap-1">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            <label htmlFor="attendance-class" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
               Select Class
             </label>
             <select
+              id="attendance-class"
               value={selectedClass}
               disabled={saving}
-              onChange={(e) => setSelectedClass(e.target.value)}
+              onChange={(e) => changeRegister(() => setSelectedClass(e.target.value))}
               className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-900 min-w-[160px]"
             >
               {classes.map((c) => (
@@ -488,30 +534,34 @@ export default function TeacherAttendancePage() {
 
           {activeTab === "daily" ? (
             <div className="flex flex-col gap-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <label htmlFor="attendance-date" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Attendance Date
               </label>
               <input
+                id="attendance-date"
                 type="date"
                 value={selectedDate}
                 disabled={saving}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => changeRegister(() => setSelectedDate(e.target.value))}
                 className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-900"
               />
             </div>
           ) : (
             <div className="flex flex-col gap-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <label htmlFor="attendance-opened" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 School Sessions Opened (Term Total)
               </label>
               <div className="flex items-center gap-2">
                 <input
+                  id="attendance-opened"
                   type="number"
-                  min="1"
+                  min="0"
                   max="250"
+                  step="1"
+                  disabled={saving || !registerReady}
                   readOnly={managedDays !== null || !hasManualTotals}
                   value={defaultTimesOpened}
-                  onChange={(e) => handleSetClassTimesOpened(Number(e.target.value))}
+                  onChange={(e) => handleSetClassTimesOpened(Math.max(0, Math.min(250, Math.trunc(Number(e.target.value)))))}
                   className="w-24 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-900"
                 />
                 <span className="text-[11px] text-slate-500 font-medium">
@@ -523,12 +573,28 @@ export default function TeacherAttendancePage() {
         </div>
 
         {/* Quick action buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {activeTab === "daily" ? (
             <>
               <button
                 type="button"
-                onClick={() => handleMarkAllDaily(true)}
+                onClick={() => markAllSessions({ am: true })}
+                disabled={!dailyRegisterOpen || !registerReady || saving}
+                className="disabled:opacity-50 px-3.5 py-1.5 bg-emerald-50 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200"
+              >
+                Mark All AM Present
+              </button>
+              <button
+                type="button"
+                onClick={() => markAllSessions({ pm: true })}
+                disabled={!dailyRegisterOpen || !registerReady || saving}
+                className="disabled:opacity-50 px-3.5 py-1.5 bg-emerald-50 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200"
+              >
+                Mark All PM Present
+              </button>
+              <button
+                type="button"
+                onClick={() => markAllSessions({ am: true, pm: true })}
                 disabled={!dailyRegisterOpen || !registerReady || saving}
                 className="disabled:opacity-50 px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200 transition-colors cursor-pointer"
               >
@@ -536,7 +602,7 @@ export default function TeacherAttendancePage() {
               </button>
               <button
                 type="button"
-                onClick={() => handleMarkAllDaily(false)}
+                onClick={() => markAllSessions({ am: false, pm: false })}
                 disabled={!dailyRegisterOpen || !registerReady || saving}
                 className="disabled:opacity-50 px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
@@ -545,10 +611,10 @@ export default function TeacherAttendancePage() {
               <button
                 type="button"
                 onClick={resetDay}
-                disabled={!registerReady || !hasDailyEdits || saving}
+                disabled={!dailyRegisterOpen || !registerReady || !hasDailyEdits || saving}
                 className="px-3.5 py-1.5 text-slate-700 rounded-xl text-xs font-semibold border border-slate-200 disabled:opacity-50"
               >
-                Reset Day
+                Undo Unsaved Marks
               </button>
             </>
           ) : (
@@ -556,7 +622,8 @@ export default function TeacherAttendancePage() {
               <button
                 type="button"
                 onClick={handleMarkAllFullSummary}
-                className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200 transition-colors cursor-pointer"
+                disabled={!registerReady || saving || !hasManualTotals}
+                className="disabled:opacity-50 px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200 transition-colors cursor-pointer"
               >
                 Set All to 100% Present
               </button>
@@ -583,8 +650,8 @@ export default function TeacherAttendancePage() {
                     <th className="px-6 py-4 text-center min-w-[130px]">Morning (AM)</th>
                     <th className="px-6 py-4 text-center min-w-[130px]">Afternoon (PM)</th>
                     <th className="px-6 py-4 text-center min-w-[150px]">Selected Date</th>
-                    <th className="px-6 py-4 text-center">Recorded Term Sessions</th>
-                    <th className="px-6 py-4 text-center">Term Opened</th>
+                    <th className="px-6 py-4 text-center">Term Sessions Present</th>
+                    <th className="px-6 py-4 text-center">Term Sessions Opened</th>
                   </>
                 ) : (
                   <>
@@ -604,23 +671,36 @@ export default function TeacherAttendancePage() {
                     Choose a date from Monday through Friday to record attendance.
                   </td>
                 </tr>
+              ) : termError || classError || loadError ? (
+                <tr>
+                  <td colSpan={8} className="px-6 py-12 text-center text-slate-500">
+                    <span>{termError ? "Could not load the active academic term." : classError ?? loadError}</span>{" "}
+                    <button type="button" className="underline" onClick={termError ? loadTermInfo : classError ? loadClasses : loadAttendance}>
+                      Retry
+                    </button>
+                  </td>
+                </tr>
               ) : !registerReady ? (
                 <tr>
-                  <td colSpan={activeTab === "daily" ? 8 : 8} className="px-6 py-12 text-center text-slate-400">
-                    {loading ? "Loading student list…" : "Select a class to load attendance."}
+                  <td colSpan={8} className="px-6 py-12 text-center text-slate-400">
+                    {!classesLoaded || selectedClass ? "Loading attendance…" : "No classes assigned for this session."}
                   </td>
                 </tr>
               ) : students.length === 0 ? (
                 <tr>
-                  <td colSpan={activeTab === "daily" ? 8 : 8} className="px-6 py-12 text-center text-slate-400">
+                  <td colSpan={8} className="px-6 py-12 text-center text-slate-400">
                     No students found in this class.
                   </td>
                 </tr>
               ) : (
                 students.map((s, idx) => {
-                  const pct = s.timesOpened > 0 ? Math.round((s.timesPresent / s.timesOpened) * 100) : 100;
-                  const absent = Math.max(0, s.timesOpened - s.timesPresent);
-                  const sessionsPresent = Number(s.am) + Number(s.pm);
+                  const hasTermTotal = s.hasDailyRecords || s.expectedOpened !== null || changedManualTotals(s, s.savedTotals);
+                  const sessionsCounted = s.hasDailyRecords ? s.dailyMarkedCount : hasTermTotal ? s.timesOpened : 0;
+                  const pct = sessionsCounted > 0 ? Math.round((s.timesPresent / sessionsCounted) * 100) : null;
+                  const absent = Math.max(0, sessionsCounted - s.timesPresent);
+                  const sessionsPresent = Number(s.am === true) + Number(s.pm === true);
+                  const markedSessions = Number(s.am !== null) + Number(s.pm !== null);
+                  const edited = Object.keys(changedDailyMarks(s, s.savedMarks)).length > 0;
 
                   return (
                     <tr key={s.student_id} className="hover:bg-slate-50/70 transition-colors">
@@ -637,41 +717,24 @@ export default function TeacherAttendancePage() {
                       {activeTab === "daily" ? (
                         <>
                           <td className="px-6 py-4 text-center">
-                            <label className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all select-none ${
-                              s.am 
-                                ? "bg-indigo-50 border-indigo-200 text-indigo-700 shadow-xs" 
-                                : "bg-slate-50 border-slate-200 text-slate-400 hover:bg-slate-100"
-                            }`}>
-                              <input
-                                type="checkbox"
-                                checked={s.am}
-                                disabled={saving}
-                                onChange={(e) => markSession(s.student_id, "am", e.target.checked)}
-                                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                              />
-                              <span>Morning</span>
-                            </label>
+                            <AttendanceMarkInput
+                              label={`Morning attendance for ${s.name}`}
+                              mark={s.am}
+                              disabled={saving}
+                              onChange={(mark) => markSession(s.student_id, "am", mark)}
+                            />
                           </td>
                           <td className="px-6 py-4 text-center">
-                            <label className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all select-none ${
-                              s.pm 
-                                ? "bg-indigo-50 border-indigo-200 text-indigo-700 shadow-xs" 
-                                : "bg-slate-50 border-slate-200 text-slate-400 hover:bg-slate-100"
-                            }`}>
-                              <input
-                                type="checkbox"
-                                checked={s.pm}
-                                disabled={saving}
-                                onChange={(e) => markSession(s.student_id, "pm", e.target.checked)}
-                                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                              />
-                              <span>Afternoon</span>
-                            </label>
+                            <AttendanceMarkInput
+                              label={`Afternoon attendance for ${s.name}`}
+                              mark={s.pm}
+                              disabled={saving}
+                              onChange={(mark) => markSession(s.student_id, "pm", mark)}
+                            />
                           </td>
                           <td className="px-6 py-4 text-center">
-                            {!s.hasSavedDay && !s.dailyEdited
-                              ? "Unrecorded"
-                              : `${sessionsPresent} / 2 sessions present${s.dailyEdited ? " (unsaved)" : ""}`}
+                            {markedSessions === 0 ? "Unrecorded" : `${sessionsPresent} present · ${markedSessions} marked`}
+                            {edited && <span className="block text-slate-500">Unsaved</span>}
                           </td>
                           <td className="px-6 py-4 text-center font-bold text-slate-900 text-sm">
                             {s.dailyPresentCount}
@@ -684,42 +747,43 @@ export default function TeacherAttendancePage() {
                         <>
                           <td className="px-4 py-4 text-center">
                             <input
+                              aria-label={`Sessions opened for ${s.name}`}
                               type="number"
                               min="0"
                               max="250"
+                              step="1"
+                              disabled={saving}
                               readOnly={managedDays !== null || s.hasDailyRecords}
                               value={s.timesOpened}
                               onChange={(e) => {
-                                const updated = [...students];
-                                const val = Number(e.target.value);
-                                updated[idx].timesOpened = val;
-                                updated[idx].timesPresent = Math.min(updated[idx].timesPresent, val);
-                                setStudents(updated);
+                                const timesOpened = Math.max(0, Math.min(250, Math.trunc(Number(e.target.value))));
+                                editManualTotals(s.student_id, { timesOpened, timesPresent: Math.min(s.timesPresent, timesOpened) });
                               }}
                               className="w-20 px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-center font-medium text-slate-800 focus:ring-1 focus:ring-slate-900"
                             />
                           </td>
                           <td className="px-4 py-4 text-center">
                             <input
+                              aria-label={`Sessions present for ${s.name}`}
                               type="number"
                               min="0"
                               max={s.timesOpened}
+                              step="1"
+                              disabled={saving}
                               readOnly={s.hasDailyRecords}
                               value={s.timesPresent}
                               onChange={(e) => {
-                                const updated = [...students];
-                                const val = Math.min(s.timesOpened, Math.max(0, Number(e.target.value)));
-                                updated[idx].timesPresent = val;
-                                setStudents(updated);
+                                const timesPresent = Math.min(s.timesOpened, Math.max(0, Math.trunc(Number(e.target.value))));
+                                editManualTotals(s.student_id, { timesPresent });
                               }}
                               className="w-20 px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-center font-bold text-slate-900 focus:ring-1 focus:ring-slate-900"
                             />
                           </td>
                           <td className="px-4 py-4 text-center font-medium text-slate-500">
-                            {absent}
+                            {hasTermTotal ? absent : "—"}
                           </td>
                           <td className="px-6 py-4 text-center">
-                            <span
+                            {pct === null ? "—" : <span
                               className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
                                 pct >= 85
                                   ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
@@ -729,18 +793,16 @@ export default function TeacherAttendancePage() {
                               }`}
                             >
                               {pct}%
-                            </span>
+                            </span>}
+                            {s.hasDailyRecords && <span className="block text-slate-500 mt-1">{sessionsCounted} marked</span>}
                           </td>
                           <td className="px-4 py-4 text-center">
                             {s.hasDailyRecords ? "Daily Register" : <div className="flex items-center justify-center gap-1.5">
                               <button
                                 type="button"
                                 title="Minus 1 session"
-                                onClick={() => {
-                                  const updated = [...students];
-                                  updated[idx].timesPresent = Math.max(0, updated[idx].timesPresent - 1);
-                                  setStudents(updated);
-                                }}
+                                disabled={saving}
+                                onClick={() => editManualTotals(s.student_id, { timesPresent: Math.max(0, s.timesPresent - 1) })}
                                 className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold cursor-pointer"
                               >
                                 -1
@@ -748,11 +810,8 @@ export default function TeacherAttendancePage() {
                               <button
                                 type="button"
                                 title="Full Attendance"
-                                onClick={() => {
-                                  const updated = [...students];
-                                  updated[idx].timesPresent = updated[idx].timesOpened;
-                                  setStudents(updated);
-                                }}
+                                disabled={saving}
+                                onClick={() => editManualTotals(s.student_id, { timesPresent: s.timesOpened })}
                                 className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-bold cursor-pointer"
                               >
                                 100%

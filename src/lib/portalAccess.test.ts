@@ -53,6 +53,10 @@ function fixture(t: import("node:test").TestContext, role: string) {
         writes.push({ table: "school_days", value: args });
         return { error: null };
       }
+      if (name === "save_attendance_day" || name === "save_manual_attendance") {
+        writes.push({ table: name, value: JSON.parse(JSON.stringify(args)) });
+        return { error: null };
+      }
       assert.equal(name, "save_score_edits");
       writes.push({ table: "results", value: args.p_records });
       return { error: null };
@@ -121,7 +125,7 @@ test("attendance keeps unrecorded dates blank and uses weekday marks over stale 
     { ...daily, date: "2026-12-04", am_present: false, pm_present: false },
     { ...daily, date: "2026-12-05", am_present: true, pm_present: true },
     { ...daily, date: "2026-12-07", am_present: true, pm_present: true },
-    { ...daily, date: "2026-12-08", am_present: false, pm_present: true },
+    { ...daily, date: "2026-12-08", am_present: null, pm_present: true },
   );
   tables.attendance_summaries.push({ ...daily, times_present: 0, times_opened: 120 });
   const readDay = async (date: string) => {
@@ -131,24 +135,51 @@ test("attendance keeps unrecorded dates blank and uses weekday marks over stale 
   };
   const resetDay = await readDay("2026-12-04");
   assert.equal(resetDay.hasSavedDay, true);
+  assert.equal(resetDay.dailyMarkedCount, 5);
   assert.deepEqual([resetDay.am, resetDay.pm, resetDay.timesPresent], [false, false, 3]);
   const otherDay = await readDay("2026-12-07");
   assert.deepEqual([otherDay.am, otherDay.pm, otherDay.timesPresent], [true, true, 3]);
+  const partialDay = await readDay("2026-12-08");
+  assert.deepEqual([partialDay.hasSavedDay, partialDay.am, partialDay.pm], [true, null, true]);
   const unrecorded = await readDay("2026-12-09");
-  assert.deepEqual([unrecorded.hasSavedDay, unrecorded.am, unrecorded.pm], [false, false, false]);
+  assert.deepEqual([unrecorded.hasSavedDay, unrecorded.am, unrecorded.pm], [false, null, null]);
 
   const base = { student_id: "pupil", class_id: "A", session: "old", term: "term1" };
-  const summaryResponse = await register(request("/", {
-    action: "save_summary", records: [{ ...base, times_opened: 120, times_present: 0 }],
-  }));
-  assert.equal(summaryResponse.status, 409);
+  const send = (records: unknown[]) => register(request("/", { action: "save_daily", records }));
+  const expected = { ...base, date: "2026-12-04", am_present: null, expected_am: false };
+  for (const invalid of [
+    [{ ...expected, date: "2026-12-05" }],
+    [{ ...expected, expected_am: "false" }],
+    [{ ...expected, am_present: "false" }],
+    [{ ...expected, expected_pm: null }],
+    [expected, expected],
+    [expected, { ...expected, student_id: "unknown", date: "2026-12-08" }],
+  ]) {
+    assert.equal((await send(invalid)).status, 400);
+  }
+  assert.equal((await send([{ ...base, date: "2026-12-04", am_present: true, pm_present: false }])).status, 409);
+  assert.equal((await register(request("/", {
+    action: "save_summary", records: [{ ...base, times_opened: 120, times_present: 60 }],
+  }))).status, 409);
   assert.equal(writes.length, 0);
-
-  const saveResponse = await register(request("/", {
-    action: "save_daily", records: [{ ...base, date: "2026-12-04", am_present: false, pm_present: false }],
+  assert.equal((await send([expected])).status, 200);
+  assert.deepEqual(writes[0], {
+    table: "save_attendance_day",
+    value: {
+      p_term: "term1", p_session_id: "old-id", p_class_id: "A", p_teacher: false,
+      p_date: "2026-12-04", p_recorded_by: "profile",
+      p_records: [{ enrollment_id: "enr", am_present: null, expected_am: false }],
+    },
+  });
+  const summaryResponse = await register(request("/", {
+    action: "save_summary", records: [{
+      ...base, times_opened: 0, times_present: 0, expected_opened: null, expected_present: null,
+    }],
   }));
-  assert.equal(saveResponse.status, 200);
-  assert.deepEqual(writes[0].value.map((row: { date: string }) => row.date), ["2026-12-04"]);
+  assert.equal(summaryResponse.status, 200);
+  assert.deepEqual(writes[1].value.p_records, [
+    { enrollment_id: "enr", times_opened: 0, times_present: 0, expected_opened: null, expected_present: null },
+  ]);
 });
 
 const newVersion = "00000000-0000-4000-8000-000000000001";

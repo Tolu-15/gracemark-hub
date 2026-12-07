@@ -77,7 +77,7 @@ const GUIDES: Record<Role, Guide[]> = {
     },
     {
       q: "How do I mark attendance?",
-      a: "Open Attendance, choose your class and the date, tick who was present for morning and afternoon, and save.",
+      a: "Open Attendance, choose Daily Register, then select your class and a weekday. Mark students Present or Absent for each session as you take attendance. Leave later sessions Unrecorded and save each roll call. Undo Unsaved Marks restores the marks from your last save.",
     },
     {
       q: "Why can't I edit an earlier term?",

@@ -14,7 +14,13 @@ jobs:
         options: --health-cmd pg_isready --health-interval 2s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - run: psql -h localhost -U postgres -d postgres -f scripts/test-academic-transactions.sql -f scripts/test-password-reset-challenges.sql -f scripts/test-school-follow-up.sql
+      - run: psql -h localhost -U postgres -d postgres -f scripts/test-academic-transactions.sql -f scripts/test-terminal-attendance-publication.sql -f scripts/test-password-reset-challenges.sql -f scripts/test-school-follow-up.sql
+        env:
+          PGPASSWORD: fixture
+      - name: Test attendance migrations and writes
+        run: |
+          createdb -h localhost -U postgres attendance_fixture
+          psql -h localhost -U postgres -d attendance_fixture -v ON_ERROR_STOP=1 -f scripts/test-attendance-integrity.sql
         env:
           PGPASSWORD: fixture
   check:

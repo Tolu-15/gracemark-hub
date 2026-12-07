@@ -205,16 +205,19 @@ export function buildInsights(report: StudentReport, previous?: StudentReport | 
   /* ----------------------------- Attendance ---------------------------- */
   let attendancePct: number | null = null;
   if (report.attendance && report.attendance.opened > 0) {
-    const { opened, present, absent } = report.attendance;
+    const { opened, present, absent, unit } = report.attendance;
     attendancePct = round1((present / opened) * 100);
-    const items = [`Present ${present} of ${opened} school days (${attendancePct}%); absent ${absent} day${absent === 1 ? "" : "s"}.`];
+    const absenceLabel = absent === 1 ? "absence" : "absences";
+    const items = [unit === "sessions"
+      ? `Present for ${present} of ${opened} attendance sessions (${attendancePct}%) with ${absent} ${absenceLabel}.`
+      : `Attendance was ${present} of ${opened} (${attendancePct}%) with ${absent} ${absenceLabel}.`];
     let tone: Tone = "neutral";
     if (attendancePct < 80) {
       tone = "bad";
-      items.push(`Missing ${absent} days is a serious problem: roughly one day in every ${Math.max(2, Math.round(opened / Math.max(absent, 1)))} was lost.${weak.length ? ` It is likely contributing to the weak results in ${list(weak.slice(0, 3).map((w) => w.line.name))}.` : ""}`);
+      items.push(`This level of absence is a serious problem.${weak.length ? ` It is likely contributing to the weak results in ${list(weak.slice(0, 3).map((w) => w.line.name))}.` : ""}`);
     } else if (attendancePct < 90) {
       tone = "warn";
-      items.push(`${absent} missed days is too many; aim for at most ${Math.max(1, Math.round(opened * 0.05))} next term.`);
+      items.push(`That is too many absences. Aim for at most ${Math.max(1, Math.round(opened * 0.05))} next term.`);
     } else if (attendancePct >= 95) tone = "good";
     sections.push({ id: "attendance", title: "Attendance", tone, items });
   }
@@ -260,7 +263,7 @@ export function buildInsights(report: StudentReport, previous?: StudentReport | 
           : "ask the teacher for the topics you missed and practise one set of questions every day";
     actions.push(`${s.line.name} (${s.score}%${s.gap != null && s.gap < 0 ? `, ${Math.abs(s.gap)} below the class average` : ""}): ${how}, aiming to reach ${Math.max(Math.ceil(pass) + 5, Math.ceil(s.score) + 10)}% ${when}.`);
   });
-  if (attendancePct != null && attendancePct < 90) actions.push(`Attend every day: ${report.attendance!.absent} missed days cost lessons in every subject. Aim for 95% or more ${when}.`);
+  if (attendancePct != null && attendancePct < 90) actions.push(`Attend every day to avoid missing lessons. Aim for 95% or more ${when}.`);
   if (lowSkills[0] && SKILL_ADVICE[lowSkills[0].key]) actions.push(`${lowSkills[0].label} (${lowSkills[0].score}/5): ${SKILL_ADVICE[lowSkills[0].key]}`);
   if (report.summary.position != null && report.summary.rankedCount && report.summary.position / report.summary.rankedCount > 0.1) {
     const gaps = scored.filter((s) => s.gap != null && (s.gap as number) < 0).sort((a, b) => (a.gap as number) - (b.gap as number)).slice(0, 2);

@@ -330,7 +330,7 @@ export default function ReportSheet({ report }: { report: Report }) {
           <div className="space-y-3">
             <div className="rounded-xl border border-slate-200 px-3 py-2.5 text-xs grid grid-cols-3 gap-2 text-center">
               <div>
-                <div className="text-[10px] font-bold uppercase text-slate-500">Times opened</div>
+                <div className="text-[10px] font-bold uppercase text-slate-500">{report.attendance?.unit === "sessions" ? "Sessions opened" : "Times opened"}</div>
                 <div className="font-bold text-sm tabular-nums">{report.attendance?.opened ?? "—"}</div>
               </div>
               <div>

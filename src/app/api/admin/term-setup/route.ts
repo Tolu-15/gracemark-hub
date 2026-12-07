@@ -9,9 +9,8 @@ const LABEL: Record<Term, string> = { term1: "1st Term", term2: "2nd Term", term
 const nextTermOf = (t: string): Term | null => (t === "term1" ? "term2" : t === "term2" ? "term3" : null);
 
 async function current(service: any) {
-  const { data } = await service.from("app_settings").select("id, current_term, current_session, current_session_id").limit(1).maybeSingle();
+  const { data } = await service.from("app_settings").select("current_term, current_session, current_session_id").limit(1).maybeSingle();
   return {
-    settingsId: data?.id as string | number | undefined,
     term: (TERMS as readonly string[]).includes(data?.current_term) ? (data.current_term as Term) : "term1",
     session: (data?.current_session as string) || "",
     sessionId: (data?.current_session_id as string) || "",
@@ -21,8 +20,8 @@ async function current(service: any) {
 /**
  * GET   Where the school is now and whether it is ready to move on: scores still in progress, classes
  *       whose Terminal Result is not published yet, and each term's teacher-edit lock.
- * POST  { school_days, next_term_begins?, acknowledge? } moves to the next term in the same session:
- *       saves the resumption date on the finishing term (printed on its report), the school days for
+ * POST  { session, term, school_days, next_term_begins?, acknowledge? } moves to the next term in the same session:
+ *       saves the resumption date on the finishing term (printed on its report), the attendance sessions for
  *       the new term, locks the finished term for teachers and makes the new term current.
  *       Outstanding scores only warn; `acknowledge: true` is needed to proceed past them.
  * Changing session (after 3rd term) is a separate step: create the session, then run Promotions.
@@ -97,49 +96,41 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const cur = await current(service);
   const next = nextTermOf(cur.term);
-  if (!cur.sessionId || cur.settingsId === undefined) return NextResponse.json({ ok: false, error: "No current session is set." }, { status: 400 });
+  if (!cur.sessionId) return NextResponse.json({ ok: false, error: "No current session is set." }, { status: 400 });
+  if (body?.session !== cur.session || body?.term !== cur.term) {
+    return NextResponse.json({ ok: false, error: "The current term changed. Reload Academic Setup." }, { status: 409 });
+  }
   if (!next) {
     return NextResponse.json({ ok: false, error: "This is the last term of the session. Create the new session, then run Class Promotions." }, { status: 400 });
   }
 
-  const days = Number(body?.school_days);
-  if (!Number.isInteger(days) || days < 1 || days > 250) return NextResponse.json({ ok: false, error: "School days must be a whole number from 1 to 250." }, { status: 400 });
+  const sessionsOpened = Number(body?.school_days);
+  if (!Number.isInteger(sessionsOpened) || sessionsOpened < 1 || sessionsOpened > 250) return NextResponse.json({ ok: false, error: "Enter 1 to 250 whole attendance sessions." }, { status: 400 });
   const begins = body?.next_term_begins ? String(body.next_term_begins) : null;
   if (begins && Number.isNaN(Date.parse(begins))) return NextResponse.json({ ok: false, error: "The resumption date is not a valid date." }, { status: 400 });
 
-  // Outstanding work warns rather than blocks, but must be acknowledged.
-  const { count: open } = await service
-    .from("results")
-    .select("id", { count: "exact", head: true })
-    .eq("term", cur.term)
-    .eq("session", cur.session)
-    .in("status", ["draft", "submitted", "returned"]);
-  if ((open || 0) > 0 && body?.acknowledge !== true) {
+  const { data: result, error } = await service.rpc("advance_academic_term", {
+    p_session: cur.session,
+    p_term: cur.term,
+    p_sessions_opened: sessionsOpened,
+    p_next_term_begins: begins,
+    p_acknowledge: body?.acknowledge === true,
+  });
+  if (error) {
+    const conflict = error.code === "P0001" || error.code === "23514";
+    return NextResponse.json({ ok: false, error: conflict ? error.message : "Could not move to the next term." },
+      { status: conflict ? 409 : 503 });
+  }
+  const open = Number(result?.open_scores) || 0;
+  if (!result?.advanced) {
     return NextResponse.json({ ok: false, needsAcknowledge: true, error: `${open} score(s) are still draft, submitted or returned. Confirm you want to move on anyway.` }, { status: 409 });
   }
-
-  // Finishing term: keep its resumption date and lock it for teachers (admins can unlock it again).
-  const finishing = await service
-    .from("academic_terms")
-    .upsert(
-      { academic_session_id: cur.sessionId, term_code: cur.term, ...(begins ? { next_term_begins: begins } : {}), allow_teacher_edit: false },
-      { onConflict: "academic_session_id,term_code" }
-    );
-  if (finishing.error) return NextResponse.json({ ok: false, error: finishing.error.message }, { status: 500 });
-
-  const starting = await service
-    .from("academic_terms")
-    .upsert({ academic_session_id: cur.sessionId, term_code: next, school_days: days, school_days_managed: true, status: "open" }, { onConflict: "academic_session_id,term_code" });
-  if (starting.error) return NextResponse.json({ ok: false, error: starting.error.message }, { status: 500 });
-
-  const { error: settingsErr } = await service.from("app_settings").update({ current_term: next, updated_at: new Date().toISOString() }).eq("id", cur.settingsId);
-  if (settingsErr) return NextResponse.json({ ok: false, error: settingsErr.message }, { status: 500 });
 
   await logAudit(actor, {
     action: "term_setup.advance",
     entityType: "app_settings",
-    summary: `Moved ${cur.session} from ${LABEL[cur.term]} to ${LABEL[next]} (${days} school days${begins ? `, resumption ${begins}` : ""})${(open || 0) > 0 ? `; ${open} score(s) were still open` : ""}`,
-    metadata: { session: cur.session, from: cur.term, to: next, schoolDays: days, nextTermBegins: begins, openScores: open || 0 },
+    summary: `Moved ${cur.session} from ${LABEL[cur.term]} to ${LABEL[next]} (${sessionsOpened} attendance sessions${begins ? `, resumption ${begins}` : ""})${(open || 0) > 0 ? `; ${open} score(s) were still open` : ""}`,
+    metadata: { session: cur.session, from: cur.term, to: next, schoolDays: sessionsOpened, nextTermBegins: begins, openScores: open },
   });
   return NextResponse.json({ ok: true, term: next, label: LABEL[next] });
 }
@@ -150,16 +141,18 @@ export async function PATCH(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const days = body?.school_days;
   if (!Number.isInteger(days) || days < 1 || days > 250 || !TERMS.includes(body.term) || !body.session) {
-    return NextResponse.json({ error: "Select the current term and enter 1 to 250 whole school days." }, { status: 400 });
+    return NextResponse.json({ error: "Select the current term and enter 1 to 250 whole attendance sessions." }, { status: 400 });
   }
   const { actor } = authorization;
   const { error } = await actor.service.rpc("set_current_school_days", {
     p_session: body.session, p_term: body.term, p_days: days,
   });
-  if (error) return NextResponse.json({ error: error.code === "P0001" ? error.message : "Could not update school days." },
-    { status: error.code === "P0001" ? 409 : 503 });
+  if (error) {
+    const conflict = error.code === "P0001" || error.code === "23514";
+    return NextResponse.json({ error: conflict ? error.message : "Could not update attendance sessions." }, { status: conflict ? 409 : 503 });
+  }
   await logAudit(actor, { action: "term_setup.school_days", entityType: "academic_terms",
-    summary: `Set school days opened to ${days} for ${body.session}, ${body.term}.`,
+    summary: `Set attendance sessions opened to ${days} for ${body.session}, ${body.term}.`,
     metadata: { session: body.session, term: body.term, schoolDays: days } });
   return NextResponse.json({ ok: true });
 }
