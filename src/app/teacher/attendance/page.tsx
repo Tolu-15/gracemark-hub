@@ -1,5 +1,6 @@
 "use client";
 
+import { isAttendanceWeekday } from "@/lib/attendanceDate";
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useState, useEffect, useCallback } from "react";
 import { supabase, getAuthHeaders } from "@/lib/supabase/client";
@@ -32,6 +33,8 @@ export default function TeacherAttendancePage() {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   });
+
+  const dailyRegisterOpen = isAttendanceWeekday(selectedDate);
 
   const [students, setStudents] = useState<StudentAttendance[]>([]);
   const [loading, setLoading] = useState(false);
@@ -198,7 +201,7 @@ export default function TeacherAttendancePage() {
 
   // Save Daily Register (via secure API)
   async function handleSaveDaily() {
-    if (!students.length) return;
+    if (!students.length || loading || !dailyRegisterOpen) return;
     setSaving(true);
     setSaveStatus(null);
 
@@ -389,7 +392,7 @@ export default function TeacherAttendancePage() {
           <button
             type="button"
             onClick={activeTab === "summary" ? handleSaveSummary : handleSaveDaily}
-            disabled={saving || students.length === 0}
+            disabled={saving || loading || students.length === 0 || (activeTab === "daily" && !dailyRegisterOpen)}
             className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-2"
           >
             {saving ? (
@@ -471,7 +474,7 @@ export default function TeacherAttendancePage() {
                   className="w-24 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-900"
                 />
                 <span className="text-[11px] text-slate-500 font-medium">
-                  {managedDays === null ? "days per term" : "Set in Academic Setup"}
+                  {managedDays === null ? "sessions per term" : "Set in Academic Setup"}
                 </span>
               </div>
             </div>
@@ -485,14 +488,16 @@ export default function TeacherAttendancePage() {
               <button
                 type="button"
                 onClick={() => handleMarkAllDaily(true)}
-                className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200 transition-colors cursor-pointer"
+                disabled={!dailyRegisterOpen || loading}
+                className="disabled:opacity-50 px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200 transition-colors cursor-pointer"
               >
                 Mark All Present (Full Day)
               </button>
               <button
                 type="button"
                 onClick={() => handleMarkAllDaily(false)}
-                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                disabled={!dailyRegisterOpen || loading}
+                className="disabled:opacity-50 px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
                 Reset Day
               </button>
@@ -507,7 +512,7 @@ export default function TeacherAttendancePage() {
                 Set All to 100% Present
               </button>
               <div className="text-[11px] text-slate-400 italic">
-                *Only adjust students who missed school days
+                *Only adjust students who missed sessions
               </div>
             </>
           )}
@@ -544,7 +549,13 @@ export default function TeacherAttendancePage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-              {loading ? (
+              {activeTab === "daily" && !dailyRegisterOpen ? (
+                <tr>
+                  <td colSpan={8} className="px-6 py-12 text-center text-slate-500">
+                    Choose a date from Monday through Friday to record attendance.
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={activeTab === "daily" ? 8 : 8} className="px-6 py-12 text-center text-slate-400">
                     Loading student list…
@@ -678,7 +689,7 @@ export default function TeacherAttendancePage() {
                             <div className="flex items-center justify-center gap-1.5">
                               <button
                                 type="button"
-                                title="Minus 1 day"
+                                title="Minus 1 session"
                                 onClick={() => {
                                   const updated = [...students];
                                   updated[idx].timesPresent = Math.max(0, updated[idx].timesPresent - 1);

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { canManageClass, requireApiActor, ApiActor } from "@/lib/apiAuth";
 
+import { isAttendanceWeekday } from "@/lib/attendanceDate";
+
 const DEFAULT_SCHOOL_DAYS = 120;
 
 type Service = ApiActor["service"];
@@ -131,27 +133,35 @@ export async function GET(req: NextRequest) {
     }
     const enrollmentIds = roster.map((r) => r.enrollmentId);
 
-    // Daily register rows for the whole term (cumulative counts + the selected date)
-    const { data: dailyRows, error: dailyErr } = await service
-      .from("attendance_records")
-      .select("enrollment_id, am_present, pm_present, date")
-      .in("enrollment_id", enrollmentIds)
-      .eq("term", term);
-    if (dailyErr) throw dailyErr;
-
     const dayMap: Record<string, { am: boolean; pm: boolean }> = {};
     const counts: Record<string, { present: number; recorded: number }> = {};
     const dates = new Set<string>();
+    const pageSize = 500;
 
-    (dailyRows || []).forEach((r: any) => {
-      dates.add(r.date);
-      const c = (counts[r.enrollment_id] ||= { present: 0, recorded: 0 });
-      c.recorded += 1;
-      c.present += Number(Boolean(r.am_present)) + Number(Boolean(r.pm_present));
-      if (date && r.date === date) {
-        dayMap[r.enrollment_id] = { am: r.am_present ?? true, pm: r.pm_present ?? true };
+    // A class's term register can exceed PostgREST's default row limit.
+    for (let offset = 0; ; offset += pageSize) {
+      const { data: dailyRows, error: dailyErr } = await service
+        .from("attendance_records")
+        .select("enrollment_id, am_present, pm_present, date")
+        .in("enrollment_id", enrollmentIds)
+        .eq("term", term)
+        .order("enrollment_id")
+        .order("date")
+        .range(offset, offset + pageSize - 1);
+      if (dailyErr) throw dailyErr;
+
+      for (const row of dailyRows || []) {
+        if (!isAttendanceWeekday(row.date)) continue;
+        dates.add(row.date);
+        const count = (counts[row.enrollment_id] ||= { present: 0, recorded: 0 });
+        count.recorded += 1;
+        count.present += Number(row.am_present) + Number(row.pm_present);
+        if (row.date === date) {
+          dayMap[row.enrollment_id] = { am: row.am_present, pm: row.pm_present };
+        }
       }
-    });
+      if (!dailyRows || dailyRows.length < pageSize) break;
+    }
 
     const { data: summaries, error: sumErr } = await service
       .from("attendance_summaries")
@@ -163,6 +173,7 @@ export async function GET(req: NextRequest) {
     const summaryMap: Record<string, any> = {};
     (summaries || []).forEach((s: any) => (summaryMap[s.enrollment_id] = s));
 
+    const dailyRegisterOpen = isAttendanceWeekday(date);
     const students = roster.map((r) => {
       const daily = dayMap[r.enrollmentId];
       const summary = summaryMap[r.enrollmentId];
@@ -175,8 +186,8 @@ export async function GET(req: NextRequest) {
         student_id: r.studentId,
         name: r.name,
         admission_no: r.admissionNo,
-        am: daily ? daily.am : true,
-        pm: daily ? daily.pm : true,
+        am: daily?.am ?? dailyRegisterOpen,
+        pm: daily?.pm ?? dailyRegisterOpen,
         timesPresent,
         timesOpened,
         timesAbsent: Math.max(0, timesOpened - timesPresent),
@@ -189,7 +200,7 @@ export async function GET(req: NextRequest) {
       ok: true,
       students,
       managedDays,
-      totalSessionsRecorded: dates.size,
+      totalSessionsRecorded: dates.size * 2,
       datesCount: dates.size,
     });
   } catch (err: any) {
@@ -237,6 +248,9 @@ export async function POST(req: NextRequest) {
 
     if (!(await canManageClass(authorization.actor, classId, sess.id))) {
       return NextResponse.json({ error: "Class teacher access required." }, { status: 403 });
+    }
+    if (action === "save_daily" && records.some((record) => !isAttendanceWeekday(record?.date))) {
+      return NextResponse.json({ error: "Attendance can only be recorded Monday through Friday." }, { status: 400 });
     }
     const roster = await loadEnrollments(service, classId, sess.id, sess.is_current);
     const enrollmentByStudent = new Map(roster.map((r) => [r.studentId, r.enrollmentId]));
