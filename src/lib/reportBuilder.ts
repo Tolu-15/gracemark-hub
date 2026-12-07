@@ -22,6 +22,7 @@ import {
   PRResult,
   RawScores,
 } from "./gradingEngine";
+import { loadDailyAttendance } from "./dailyAttendance";
 import { getClassSubjects, getOptOuts } from "./subjectGroups";
 
 export type Milestone = "PR1" | "PR2" | "PR3" | "TR";
@@ -476,7 +477,7 @@ export async function buildClassReports(
 
   if (isTR) {
     const enrollIds = Array.from(enrollmentByStudent.values());
-    const [summRes, evalRes, termRes, recRes, sig] = await Promise.all([
+    const [summRes, evalRes, termRes, daily, sig] = await Promise.all([
       enrollIds.length
         ? service.from("attendance_summaries").select("enrollment_id, times_opened, times_present, times_absent").eq("term", term).in("enrollment_id", enrollIds)
         : Promise.resolve({ data: [] }),
@@ -486,9 +487,7 @@ export async function buildClassReports(
       sessionId
         ? service.from("academic_terms").select("school_days, school_days_managed, next_term_begins").eq("academic_session_id", sessionId).eq("term_code", term).maybeSingle()
         : Promise.resolve({ data: null }),
-      enrollIds.length
-        ? service.from("attendance_records").select("enrollment_id, am_present, pm_present").eq("term", term).in("enrollment_id", enrollIds)
-        : Promise.resolve({ data: [] }),
+      loadDailyAttendance(service, enrollIds, term),
       getLatestPrincipalSignature(service),
     ]);
 
@@ -502,16 +501,11 @@ export async function buildClassReports(
       const present = Number(a.times_present) || 0;
       attendanceByStudent.set(sid, { opened, present, absent: Math.max(0, opened - present) });
     });
-    const presentCounts = new Map<string, number>();
-    (recRes.data || []).forEach((r: any) => {
-      const sid = studentByEnrollment.get(r.enrollment_id);
+    daily.presentCounts.forEach((present, enrollmentId) => {
+      const sid = studentByEnrollment.get(enrollmentId);
       if (!sid) return;
-      presentCounts.set(sid, (presentCounts.get(sid) || 0) + Number(Boolean(r.am_present)) + Number(Boolean(r.pm_present)));
-    });
-    presentCounts.forEach((present, sid) => {
-      if (!attendanceByStudent.has(sid) && schoolTimesOpened) {
-        attendanceByStudent.set(sid, { opened: schoolTimesOpened, present, absent: Math.max(0, schoolTimesOpened - present) });
-      }
+      const opened = attendanceByStudent.get(sid)?.opened ?? schoolTimesOpened ?? daily.dates.size * 2;
+      attendanceByStudent.set(sid, { opened, present, absent: Math.max(0, opened - present) });
     });
 
     (evalRes.data || []).forEach((e: any) => {

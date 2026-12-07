@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { canManageClass, requireApiActor, ApiActor } from "@/lib/apiAuth";
 
+import { loadDailyAttendance } from "@/lib/dailyAttendance";
 import { isAttendanceWeekday } from "@/lib/attendanceDate";
 
 const DEFAULT_SCHOOL_DAYS = 120;
@@ -133,35 +134,7 @@ export async function GET(req: NextRequest) {
     }
     const enrollmentIds = roster.map((r) => r.enrollmentId);
 
-    const dayMap: Record<string, { am: boolean; pm: boolean }> = {};
-    const counts: Record<string, { present: number; recorded: number }> = {};
-    const dates = new Set<string>();
-    const pageSize = 500;
-
-    // A class's term register can exceed PostgREST's default row limit.
-    for (let offset = 0; ; offset += pageSize) {
-      const { data: dailyRows, error: dailyErr } = await service
-        .from("attendance_records")
-        .select("enrollment_id, am_present, pm_present, date")
-        .in("enrollment_id", enrollmentIds)
-        .eq("term", term)
-        .order("enrollment_id")
-        .order("date")
-        .range(offset, offset + pageSize - 1);
-      if (dailyErr) throw dailyErr;
-
-      for (const row of dailyRows || []) {
-        if (!isAttendanceWeekday(row.date)) continue;
-        dates.add(row.date);
-        const count = (counts[row.enrollment_id] ||= { present: 0, recorded: 0 });
-        count.recorded += 1;
-        count.present += Number(row.am_present) + Number(row.pm_present);
-        if (row.date === date) {
-          dayMap[row.enrollment_id] = { am: row.am_present, pm: row.pm_present };
-        }
-      }
-      if (!dailyRows || dailyRows.length < pageSize) break;
-    }
+    const { dayMarks, presentCounts, dates } = await loadDailyAttendance(service, enrollmentIds, term, date);
 
     const { data: summaries, error: sumErr } = await service
       .from("attendance_summaries")
@@ -173,26 +146,26 @@ export async function GET(req: NextRequest) {
     const summaryMap: Record<string, any> = {};
     (summaries || []).forEach((s: any) => (summaryMap[s.enrollment_id] = s));
 
-    const dailyRegisterOpen = isAttendanceWeekday(date);
     const students = roster.map((r) => {
-      const daily = dayMap[r.enrollmentId];
+      const daily = dayMarks.get(r.enrollmentId);
       const summary = summaryMap[r.enrollmentId];
-      const agg = counts[r.enrollmentId];
+      const dailyPresent = presentCounts.get(r.enrollmentId);
 
       const timesOpened = managedDays ?? (summary?.times_opened || termConfig?.school_days || dates.size * 2 || DEFAULT_SCHOOL_DAYS);
-      const timesPresent = summary?.times_present ?? (agg?.recorded ? agg.present : 0);
+      const timesPresent = dailyPresent ?? summary?.times_present ?? 0;
 
       return {
         student_id: r.studentId,
         name: r.name,
         admission_no: r.admissionNo,
-        am: daily?.am ?? dailyRegisterOpen,
-        pm: daily?.pm ?? dailyRegisterOpen,
+        am: daily?.am ?? false,
+        pm: daily?.pm ?? false,
+        hasSavedDay: Boolean(daily),
         timesPresent,
         timesOpened,
         timesAbsent: Math.max(0, timesOpened - timesPresent),
-        hasDailyRecords: Boolean(agg?.recorded),
-        dailyPresentCount: agg?.present ?? 0,
+        hasDailyRecords: dailyPresent !== undefined,
+        dailyPresentCount: dailyPresent ?? 0,
       };
     });
 
@@ -249,15 +222,22 @@ export async function POST(req: NextRequest) {
     if (!(await canManageClass(authorization.actor, classId, sess.id))) {
       return NextResponse.json({ error: "Class teacher access required." }, { status: 403 });
     }
-    if (action === "save_daily" && records.some((record) => !isAttendanceWeekday(record?.date))) {
-      return NextResponse.json({ error: "Attendance can only be recorded Monday through Friday." }, { status: 400 });
+    if (action === "save_daily") {
+      const date = records[0]?.date;
+      if (!isAttendanceWeekday(date)) {
+        return NextResponse.json({ error: "Attendance can only be recorded Monday through Friday." }, { status: 400 });
+      }
+      if (records.some((record) => record?.date !== date ||
+        typeof record.am_present !== "boolean" || typeof record.pm_present !== "boolean")) {
+        return NextResponse.json({ error: "Provide morning and afternoon marks for one attendance date." }, { status: 400 });
+      }
     }
     const roster = await loadEnrollments(service, classId, sess.id, sess.is_current);
     const enrollmentByStudent = new Map(roster.map((r) => [r.studentId, r.enrollmentId]));
 
     const rows = records
       .map((r: any) => ({ record: r, enrollmentId: enrollmentByStudent.get(r.student_id) }))
-      .filter((r: any) => r.enrollmentId);
+      .filter((row): row is { record: any; enrollmentId: string } => Boolean(row.enrollmentId));
     if (rows.length !== records.length) {
       return NextResponse.json(
         { error: "Every student must belong to this class for the selected session." },
@@ -267,12 +247,12 @@ export async function POST(req: NextRequest) {
 
 
     if (action === "save_daily") {
-      const daily = rows.map(({ record, enrollmentId }: any) => ({
+      const daily = rows.map(({ record, enrollmentId }) => ({
         enrollment_id: enrollmentId,
         term: activeTerm,
         date: record.date,
-        am_present: Boolean(record.am_present),
-        pm_present: Boolean(record.pm_present),
+        am_present: record.am_present,
+        pm_present: record.pm_present,
         recorded_by: dbUserId,
       }));
 
@@ -289,13 +269,18 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    const { presentCounts } = await loadDailyAttendance(service, rows.map((row) => row.enrollmentId), activeTerm);
+    if (presentCounts.size) {
+      return NextResponse.json({ error: "Edit saved daily marks in the Daily Register to change their term totals." }, { status: 409 });
+    }
+
     const { data: config, error: configError } = await service.from("academic_terms")
       .select("school_days,school_days_managed").eq("academic_session_id", sess.id).eq("term_code", activeTerm).maybeSingle();
     if (configError) throw configError;
     if (config?.school_days_managed && rows.some(({ record }: any) => Number(record.times_opened) !== config.school_days)) {
       return NextResponse.json({ error: "The admin changed school days. Reload attendance before saving." }, { status: 409 });
     }
-    const summaries = rows.map(({ record, enrollmentId }: any) => {
+    const summaries = rows.map(({ record, enrollmentId }) => {
       const opened = Math.max(0, Number(record.times_opened) || DEFAULT_SCHOOL_DAYS);
       const present = Math.min(opened, Math.max(0, Number(record.times_present) || 0));
       return {

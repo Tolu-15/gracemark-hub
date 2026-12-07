@@ -39,6 +39,7 @@ function fixture(t: import("node:test").TestContext, role: string) {
       subject_id: "maths", academic_session_id: "now-id", status: "active" }],
     scratch_card_history: [], scratch_cards: [], scratch_card_purchases: [], audit_logs: [],
     results: [], academic_terms: [], student_subject_optouts: [], payment_transactions: [],
+    attendance_records: [], attendance_summaries: [],
     student_enrollments: [{ id: "enr", student_id: "pupil", class_id: "A", academic_session_id: "old-id",
       academic_sessions: { name: "old" }, classes: { name: "JSS 1" } }],
     result_snapshots: [{ enrollment_id: "enr", term: "term1", report_type: "PR1", snapshot_data: { frozen: true } }],
@@ -62,6 +63,7 @@ function fixture(t: import("node:test").TestContext, role: string) {
     let error: { code: string } | null = null;
     const q = {
       select() { return q; }, order() { return q; }, limit(n: number) { rows = rows.slice(0, n); return q; },
+      range(start: number, end: number) { rows = rows.slice(start, end + 1); return q; },
       eq(k: string, v: unknown) { rows = rows.filter(r => r[k] === v); return q; },
       in(k: string, vs: unknown[]) { rows = rows.filter(r => vs.includes(r[k])); return q; },
       maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
@@ -110,6 +112,43 @@ test("teachers cannot open another class register, edit its attendance or read i
   assert.equal((await attendance(request("/?class_id=B&session=now"))).status, 403);
   assert.equal((await register(request("/", { action: "save_daily", records: [{ ...score, class_id: "B" }] }))).status, 403);
   assert.equal((await optouts(request("/?class_id=B&subject_id=maths&session=now"))).status, 403);
+});
+
+test("attendance keeps unrecorded dates blank and uses weekday marks over stale totals", async t => {
+  const { tables, writes } = fixture(t, "admin");
+  const daily = { enrollment_id: "enr", term: "term1" };
+  tables.attendance_records.push(
+    { ...daily, date: "2026-12-04", am_present: false, pm_present: false },
+    { ...daily, date: "2026-12-05", am_present: true, pm_present: true },
+    { ...daily, date: "2026-12-07", am_present: true, pm_present: true },
+    { ...daily, date: "2026-12-08", am_present: false, pm_present: true },
+  );
+  tables.attendance_summaries.push({ ...daily, times_present: 0, times_opened: 120 });
+  const readDay = async (date: string) => {
+    const response = await attendance(request("/?class_id=A&session=old&term=term1&date=" + date));
+    assert.equal(response.status, 200);
+    return (await response.json()).students[0];
+  };
+  const resetDay = await readDay("2026-12-04");
+  assert.equal(resetDay.hasSavedDay, true);
+  assert.deepEqual([resetDay.am, resetDay.pm, resetDay.timesPresent], [false, false, 3]);
+  const otherDay = await readDay("2026-12-07");
+  assert.deepEqual([otherDay.am, otherDay.pm, otherDay.timesPresent], [true, true, 3]);
+  const unrecorded = await readDay("2026-12-09");
+  assert.deepEqual([unrecorded.hasSavedDay, unrecorded.am, unrecorded.pm], [false, false, false]);
+
+  const base = { student_id: "pupil", class_id: "A", session: "old", term: "term1" };
+  const summaryResponse = await register(request("/", {
+    action: "save_summary", records: [{ ...base, times_opened: 120, times_present: 0 }],
+  }));
+  assert.equal(summaryResponse.status, 409);
+  assert.equal(writes.length, 0);
+
+  const saveResponse = await register(request("/", {
+    action: "save_daily", records: [{ ...base, date: "2026-12-04", am_present: false, pm_present: false }],
+  }));
+  assert.equal(saveResponse.status, 200);
+  assert.deepEqual(writes[0].value.map((row: { date: string }) => row.date), ["2026-12-04"]);
 });
 
 const newVersion = "00000000-0000-4000-8000-000000000001";
