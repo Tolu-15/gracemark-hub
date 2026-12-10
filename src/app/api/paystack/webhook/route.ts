@@ -46,7 +46,16 @@ export async function POST(req: NextRequest) {
     if (!txn) return NextResponse.json({ error: "Payment is not confirmed yet." }, { status: 503 });
 
     if (reference.startsWith(`${REF_PREFIX.card}-`)) {
-      await applyCardPayment(service, txn);
+      const result = await applyCardPayment(service, txn);
+      if (!result.ok) {
+        // A 200 would stop Paystack redelivery before the charge is recorded.
+        console.error("Paystack scratch card payment was verified but could not be recorded:", {
+          reference,
+          status: result.status,
+          reason: result.error,
+        });
+        return NextResponse.json({ error: "Scratch card payment could not be recorded." }, { status: 503 });
+      }
     } else if (PAYMENTS_ENABLED) {
       if (reference.startsWith(`${REF_PREFIX.fees}-`)) await applySchoolFeePayment(service, txn);
       else if (reference.startsWith(`${REF_PREFIX.admission}-`)) await applyAdmissionPayment(service, txn);
