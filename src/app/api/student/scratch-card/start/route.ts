@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
     const response = await fetch("https://api.paystack.co/transaction/initialize", {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY?.trim()}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ email, amount: Math.round(amount * 100), currency: "NGN", reference,
+      body: JSON.stringify({ email, amount: Math.round(amount * 100), currency: "NGN", channels:["bank_transfer"], reference,
         callback_url: returnUrl.toString(),
         metadata: { purpose: "scratch_card", student_id: student.id, session, term, cancel_action: cancelUrl.toString() } }),
       cache: "no-store",
