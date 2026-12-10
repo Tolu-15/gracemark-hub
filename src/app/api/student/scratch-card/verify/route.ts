@@ -1,49 +1,81 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiActor } from "@/lib/apiAuth";
 import { logAudit } from "@/lib/audit";
-import { findStudentForActor, verifyPaystackReference } from "@/lib/financeServer";
-import { applyCardPayment } from "@/lib/scratchCards";
+import { findStudentForActor } from "@/lib/financeServer";
+import { reconcileCardPurchase } from "@/lib/scratchCards";
 
-/** POST { reference } — the browser reports a finished checkout; Paystack (not the browser) decides if it counts. */
+/** Returns the signed-in student's confirmed receipts or checks a single checkout. */
 export async function POST(req: NextRequest) {
   const authorization = await requireApiActor(req, ["student"]);
   if ("response" in authorization) return authorization.response;
   const { actor } = authorization;
   const { service, authId, dbUserId } = actor;
-  if (!process.env.PAYSTACK_SECRET_KEY?.trim()) return NextResponse.json({ ok: false, error: "Not available." }, { status: 503 });
 
-  let body: { reference?: string };
+  let reference: string;
   try {
-    body = await req.json();
+    const body = await req.json();
+    reference = typeof body?.reference === "string" ? body.reference.trim() : "";
   } catch {
     return NextResponse.json({ ok: false, error: "Invalid JSON body." }, { status: 400 });
   }
-  const reference = String(body.reference || "").trim();
-  if (!reference) return NextResponse.json({ ok: false, error: "Payment reference is required." }, { status: 400 });
 
   try {
     const student = await findStudentForActor(service, authId, dbUserId);
     if (!student) return NextResponse.json({ ok: false, error: "Student record not found." }, { status: 404 });
 
-    const txn = await verifyPaystackReference(reference);
-    if (!txn) return NextResponse.json({ ok: false, error: "Paystack could not confirm this payment yet." }, { status: 422 });
+    const purchases = () => service.from("scratch_card_purchases")
+      .select("reference, status, amount, term_code, updated_at, academic_sessions(name), students(name)")
+      .eq("student_id", student.id);
+    const receipt = (order: {
+      reference: string; status: string; amount: number | string; term_code: string; updated_at: string;
+      students: { name: string } | { name: string }[] | null;
+      academic_sessions: { name: string } | { name: string }[] | null;
+    }) => ({
+      reference: order.reference,
+      status: order.status,
+      student: (Array.isArray(order.students) ? order.students[0] : order.students)?.name ?? "",
+      amount: Number(order.amount),
+      term: order.term_code.replace(/^term(\d+)$/i, "Term $1"),
+      session: (Array.isArray(order.academic_sessions) ? order.academic_sessions[0] : order.academic_sessions)?.name ?? "",
+      paidAt: order.updated_at,
+    });
+    if (!reference) {
+      const { data, error } = await purchases().in("status", ["success", "duplicate"]).order("updated_at", { ascending: false });
+      if (error) throw error;
+      return NextResponse.json({ ok: true, receipts: (data || []).map(receipt) });
+    }
 
-    const result = await applyCardPayment(service, txn, { studentId: student.id });
-    if (!result.ok) return NextResponse.json({ ok: false, error: result.error }, { status: result.status });
+    const getPurchase = async () => {
+      const { data, error } = await purchases().eq("reference", reference).maybeSingle();
+      if (error) throw error;
+      return data;
+    };
+    const previous = await getPurchase();
+    if (!previous) return NextResponse.json({ ok: false, error: "No scratch card order matches this reference." }, { status: 404 });
 
-    await logAudit(actor, {
-      action: result.status === "duplicate" ? "scratch_card.duplicate_payment" : "scratch_card.purchase",
-      entityType: "scratch_card_purchase",
-      entityId: reference,
-      summary:
-        result.status === "duplicate"
+    if (previous.status === "pending" && process.env.PAYSTACK_SECRET_KEY?.trim()) {
+      await reconcileCardPurchase(service, reference, student.id);
+    }
+    const order = previous.status === "pending" ? await getPurchase() : previous;
+    if (!order || order.status === "pending") {
+      return NextResponse.json({ ok: false, error: "Paystack is still confirming this attempt. Check again shortly." }, { status: 422 });
+    }
+    if (order.status === "failed") return NextResponse.json({ ok: true, status: "closed" });
+
+    if (previous.status === "pending") {
+      await logAudit(actor, {
+        action: order.status === "duplicate" ? "scratch_card.duplicate_payment" : "scratch_card.purchase",
+        entityType: "scratch_card_purchase",
+        entityId: reference,
+        summary: order.status === "duplicate"
           ? `Scratch card payment ${reference} succeeded but the student already held a card for that term: refund or credit needed`
           : `Scratch card bought online (${reference})`,
-      metadata: { student_id: student.id, reference },
-    });
-    return NextResponse.json({ ok: true, status: result.status });
-  } catch (err: any) {
+        metadata: { student_id: student.id, reference },
+      });
+    }
+    return NextResponse.json({ ok: true, status: order.status, receipt: receipt(order) });
+  } catch (err) {
     console.error("Scratch card verification error:", err);
-    return NextResponse.json({ ok: false, error: "Payment verification failed. If you were charged, your card will appear shortly or contact the school with your reference." }, { status: 500 });
+    return NextResponse.json({ ok: false, error: "Could not load your payment details. Please try again." }, { status: 500 });
   }
 }

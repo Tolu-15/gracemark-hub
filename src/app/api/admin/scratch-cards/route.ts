@@ -4,7 +4,7 @@ import { logAudit } from "@/lib/audit";
 import { getCurrentSessionAndTerm } from "@/lib/financeServer";
 import { isTermCode } from "@/lib/serverContext";
 import { getCardSettings } from "@/lib/systemSettings";
-import { generatePin, generateSerial, hashPin, isCardIssuer, getCardState } from "@/lib/scratchCards";
+import { generatePin, generateSerial, hashPin, isCardIssuer, getCardState, reconcileCardPurchase } from "@/lib/scratchCards";
 
 const one = <T,>(v: T | T[] | null | undefined): T | undefined => (Array.isArray(v) ? v[0] : v ?? undefined);
 
@@ -47,6 +47,13 @@ export async function GET(req: NextRequest) {
     const filters = ["admission_no", "student_name", "serial", "reference"].map(column => column + ".ilike." + pattern);
     history = history.or(filters.join(","));
   }
+  const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+  if (process.env.PAYSTACK_SECRET_KEY?.trim()) {
+    const { data: pending } = await service.from("scratch_card_purchases")
+      .select("reference").eq("status", "pending").lt("created_at", hourAgo)
+      .order("created_at", { ascending: false }).limit(50);
+    await Promise.all((pending || []).map(row => reconcileCardPurchase(service, row.reference)));
+  }
   const [entries, sales] = await Promise.all([history, totals]);
   if (entries.error || sales.error) return NextResponse.json({ error: "Could not load scratch-card history." }, { status: 503 });
   const cards = (entries.data || []).map(row => ({
@@ -59,7 +66,6 @@ export async function GET(req: NextRequest) {
 
   // Payments that succeeded but need a human: the student already held a card (refund/credit),
   // or the order has sat unconfirmed for over an hour.
-  const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
   const { data: purchases } = await service
     .from("scratch_card_purchases")
     .select("reference, status, resolution, amount, refunded_amount, created_at, students(name, admission_no)")

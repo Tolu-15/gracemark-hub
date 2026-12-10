@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { getAuthHeaders } from "@/lib/supabase/client";
 
@@ -58,6 +58,16 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
   const [busy, setBusy] = useState<"redeem" | "pay" | "view" | null>(null);
   const [message, setMessage] = useState<{ kind: "error" | "info"; text: string } | null>(null);
 
+  useEffect(() => {
+    function refreshAfterCheckout(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      setBusy(null);
+      onRefresh();
+    }
+    window.addEventListener("pageshow", refreshAfterCheckout);
+    return () => window.removeEventListener("pageshow", refreshAfterCheckout);
+  }, [onRefresh]);
+
   async function redeem() {
     setBusy("redeem");
     setMessage(null);
@@ -95,7 +105,7 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
     setBusy("pay");
     setMessage(null);
     try {
-      const { res, json } = await post("/api/student/scratch-card/start", { session, term, previousReference: tr.pendingReference });
+      const { res, json } = await post("/api/student/scratch-card/start", { session, term });
       if (json.hasCard || json.pendingReference) {
         onRefresh();
         setBusy(null);
@@ -174,6 +184,9 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
           >
             View terminal result
           </button>
+          <Link href="/student/scratch-card-payment" className="inline-block text-sm font-semibold underline">
+            Payment history
+          </Link>
         </div>
       ) : (
         <div className="space-y-5">
@@ -192,24 +205,15 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
               <div className="space-y-2">
                 {tr.pendingReference && (
                   <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4">
-                    <h4 className="font-bold text-slate-900">Check your last payment</h4>
-                    <p className="text-sm text-slate-700">You started a checkout for this term. If you paid, check its status before paying again.</p>
-                    <p className="break-all font-mono text-xs">{tr.pendingReference}</p>
+                    <h4 className="font-bold text-slate-900">Checking payment status</h4>
+                    <p className="text-sm text-slate-700">Paystack is still confirming your last payment attempt. Check its status before paying again.</p>
                     <Link className="inline-block rounded bg-slate-900 px-4 py-2 text-sm font-bold text-white"
                       href={"/student/scratch-card-payment?reference=" + encodeURIComponent(tr.pendingReference)}>
                       Check payment status
                     </Link>
                   </div>
                 )}
-                {tr.onlineEnabled && (tr.pendingReference ? (
-                  <details className="text-sm">
-                    <summary className="cursor-pointer font-semibold">Left checkout before paying?</summary>
-                    <button type="button" onClick={payOnline} disabled={!!busy}
-                      className="mt-2 rounded-lg border px-4 py-2 font-semibold disabled:opacity-40">
-                      {busy === "pay" ? "Opening checkout…" : `Start a new ${naira(price)} checkout`}
-                    </button>
-                  </details>
-                ) : (
+                {tr.onlineEnabled && !tr.pendingReference && (
                   <button
                     type="button"
                     onClick={payOnline}
@@ -218,11 +222,14 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
                   >
                     {busy === "pay" ? "Opening payment…" : `Pay ${naira(price)} online`}
                   </button>
-                ))}
+                )}
                 <p className="text-xs text-slate-500">
                   {tr.onlineEnabled ? "Or buy" : "Buy"} a card from the school office: pay {naira(price)}, collect your PIN, then enter it below.
                 </p>
               </div>
+              <Link href="/student/scratch-card-payment" className="inline-block text-sm font-semibold underline">
+                Payment history
+              </Link>
               <details className="text-sm text-slate-700">
                 <summary className="cursor-pointer font-semibold">{tr.pendingReference ? "Check a different reference" : "Already paid online?"}</summary>
                 <form className="mt-3 space-y-2" onSubmit={(event) => {
