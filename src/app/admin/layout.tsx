@@ -72,6 +72,11 @@ const adminNavItems: NavItem[] = [
   },
   {
     category: "Academics & Staff",
+    label: "Attendance",
+    href: "/admin/attendance",
+  },
+  {
+    category: "Academics & Staff",
     label: "Academic Setup",
     href: "/admin/term-setup",
   },
