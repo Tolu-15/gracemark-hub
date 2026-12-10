@@ -81,9 +81,8 @@ export async function GET(req: NextRequest) {
     const published = Boolean(enrollment && (availableTerms[term] || []).includes("TR"));
     tr = { published };
     if (published && enrollment) {
-      const pendingReference = await recoverPendingPurchases(service, student.id, enrollment.sessionId, term);
+      await recoverPendingPurchases(service, student.id, enrollment.sessionId, term);
       tr.card = await getCardState(service, student.id, enrollment.sessionId, term);
-      if (!tr.card && pendingReference) tr.pendingReference = pendingReference;
       const cardSettings = await getCardSettings(service);
       tr.price = cardSettings.price;
       tr.viewsAllowed = cardSettings.viewsAllowed;

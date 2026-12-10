@@ -390,7 +390,7 @@ test("returning to a term after checkout recovers the paid order even without a 
   });
   const unpaid = await report(request("/api/student/report?session=old&term=term1"));
   const unpaidInfo = (await unpaid.json()).tr;
-  assert.equal(unpaidInfo.pendingReference, reference);
+  assert.equal(unpaidInfo.pendingReference, undefined);
   assert.equal(unpaidInfo.card, null);
   const retry = await start(request("/api/student/scratch-card/start", { session: "old", term: "term1" }));
   assert.equal(retry.status, 409);
@@ -440,7 +440,8 @@ test("canceled scratch-card attempts clear while unresolved attempts still requi
     body: JSON.stringify({ action: "close_unpaid", reference: legacy.reference, confirmedUnpaid }),
   }));
 
-  assert.equal((await (await getReport()).json()).tr.pendingReference, legacy.reference);
+  assert.equal((await (await getReport()).json()).tr.pendingReference, undefined);
+  assert.equal(legacy.status, "pending");
   assert.equal(canceled.status, "failed");
   assert.equal((await close(true)).status, 403);
   tables.users[0].role = "admin";
@@ -468,7 +469,8 @@ test("checkout retries recover stale missing references without clearing active 
   const reference = "GMC-retry";
   const order = {
     id: "purchase-old", reference, amount: 1000, student_id: "pupil", academic_session_id: "old-id",
-    term_code: "term1", status: "pending", card_id: null, created_at: new Date(Date.now() - 3_600_000).toISOString(),
+    term_code: "term1", status: "pending", card_id: null, refunded_amount: 0,
+    academic_sessions: { name: "old" }, created_at: new Date(Date.now() - 3_600_000).toISOString(),
   };
   tables.scratch_card_purchases.push(order);
   tables.result_snapshots[0].report_type = "TR";
@@ -484,8 +486,11 @@ test("checkout retries recover stale missing references without clearing active 
 
   let gatewayStatus = "processing";
   let initializations = 0;
-  t.mock.method(globalThis, "fetch", async (url: string) => {
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "https://api.paystack.co/transaction/initialize") {
+      const checkout = JSON.parse(String(init?.body));
+      assert.equal(checkout.metadata.cancel_action, "http://localhost/student/result?session=old&term=term1");
+      assert.equal(checkout.callback_url, "http://localhost/student/scratch-card-payment");
       initializations++;
       return Response.json({ status: true, data: { authorization_url: "https://checkout.paystack.com/retry-fixture" } });
     }
@@ -520,6 +525,10 @@ test("checkout retries recover stale missing references without clearing active 
   assert.notEqual((await opened.json()).reference, reference);
   assert.equal(order.status, "failed");
   assert.equal(initializations, 1);
+  const closed = await verify(request("/api/student/scratch-card/verify", { reference }));
+  assert.deepEqual(await closed.json(), { ok: true, status: "closed", session: "old", term: "term1" });
+  assert.equal(order.refunded_amount, 0);
+  assert.equal(tables.scratch_cards.length, 0);
 
   // A late success for the old reference must still be recorded.
   gatewayStatus = "success";

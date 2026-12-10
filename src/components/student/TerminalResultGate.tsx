@@ -19,7 +19,6 @@ export interface TrInfo {
   price?: number;
   viewsAllowed?: number;
   onlineEnabled?: boolean;
-  pendingReference?: string;
 }
 
 interface Props {
@@ -36,6 +35,7 @@ interface Props {
 
 const naira = (n: number) => `₦${n.toLocaleString("en-NG")}`;
 const checkoutStorageKey = (reference: string) => `scratch-card-checkout:${reference}`;
+const checkoutUnavailable = "Checkout is temporarily unavailable. Please try again shortly.";
 
 function paystackCheckoutUrl(value: unknown) {
   if (typeof value !== "string") return null;
@@ -132,8 +132,7 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
           window.location.assign(savedCheckout);
           return;
         }
-        onRefresh();
-        setMessage({ kind: "info", text: "This checkout is still unconfirmed. Check its payment status or ask the school to check the reference if you already canceled." });
+        setMessage({ kind: "info", text: checkoutUnavailable });
         return;
       }
       if (!res.ok || !json.ok) throw new Error(json.error || "Could not start the payment.");
@@ -237,16 +236,6 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
           ) : (
             <>
               <div className="space-y-2">
-                {tr.pendingReference && (
-                  <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4">
-                    <h4 className="font-bold text-slate-900">Payment status unconfirmed</h4>
-                    <p className="text-sm text-slate-700">We couldn’t confirm the status of an earlier checkout for this term.</p>
-                    <Link className="inline-block rounded bg-slate-900 px-4 py-2 text-sm font-bold text-white"
-                      href={"/student/scratch-card-payment?reference=" + encodeURIComponent(tr.pendingReference)}>
-                      Check payment status
-                    </Link>
-                  </div>
-                )}
                 {tr.onlineEnabled && (
                   <button
                     type="button"
@@ -254,7 +243,7 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
                     disabled={!!busy}
                     className="w-full px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm font-bold disabled:opacity-40 cursor-pointer"
                   >
-                    {busy === "pay" ? "Checking payment…" : tr.pendingReference ? "Check and continue payment" : `Pay ${naira(price)} online`}
+                    {busy === "pay" ? "Opening checkout…" : `Pay ${naira(price)} online`}
                   </button>
                 )}
                 <p className="text-xs text-slate-500">
@@ -265,7 +254,7 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
                 Payment history
               </Link>
               <details className="text-sm text-slate-700">
-                <summary className="cursor-pointer font-semibold">{tr.pendingReference ? "Check a different reference" : "Already paid online?"}</summary>
+                <summary className="cursor-pointer font-semibold">Already paid online?</summary>
                 <form className="mt-3 space-y-2" onSubmit={(event) => {
                   event.preventDefault();
                   const reference = paymentRef.trim();
@@ -274,7 +263,7 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
                   <label className="block" htmlFor="payment-reference">Paystack payment reference</label>
                   <input id="payment-reference" required value={paymentRef} onChange={event => setPaymentRef(event.target.value)}
                     className="w-full rounded-lg border px-3 py-2" />
-                  <button className="font-semibold underline" type="submit">Check payment status</button>
+                  <button className="font-semibold underline" type="submit">Find payment</button>
                 </form>
               </details>
               {pinBox}

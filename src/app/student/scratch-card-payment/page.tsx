@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { getAuthHeaders } from "@/lib/supabase/client";
 
@@ -28,7 +28,8 @@ function PaymentStatus() {
 }
 
 function PaymentDetails({ reference }: { reference: string }) {
-  const loading = reference ? "Checking your payment with Paystack…" : "Loading payment history…";
+  const router = useRouter();
+  const loading = reference ? "Loading payment details…" : "Loading payment history…";
   const [message, setMessage] = useState(loading);
   const [attempt, setAttempt] = useState(0);
   const [canRetry, setCanRetry] = useState(false);
@@ -56,7 +57,12 @@ function PaymentDetails({ reference }: { reference: string }) {
           return;
         }
         if (result.status === "closed") {
-          setMessage("This checkout ended without a payment. Return to your results to start again.");
+          const params = new URLSearchParams();
+          if (result.session) params.set("session", result.session);
+          if (result.term) params.set("term", result.term);
+          setShowReference(false);
+          setMessage("Returning to your results…");
+          router.replace(params.size ? "/student/result?" + params : "/student/result");
         } else if (result.status === "received") {
           setShowReference(false);
           setReceipt(result.receipt ?? null);
@@ -75,7 +81,7 @@ function PaymentDetails({ reference }: { reference: string }) {
     }
     void verify();
     return () => controller.abort();
-  }, [attempt, reference]);
+  }, [attempt, reference, router]);
 
   function checkAgain() {
     setCanRetry(false);
