@@ -70,6 +70,7 @@ function fixture(t: import("node:test").TestContext, role: string) {
       range(start: number, end: number) { rows = rows.slice(start, end + 1); return q; },
       eq(k: string, v: unknown) { rows = rows.filter(r => r[k] === v); return q; },
       in(k: string, vs: unknown[]) { rows = rows.filter(r => vs.includes(r[k])); return q; },
+      lt(k: string, v: string) { rows = rows.filter(r => typeof r[k] === "string" && r[k] < v); return q; },
       is(k: string, v: null) { rows = rows.filter(r => (r[k] ?? null) === v); return q; },
       maybeSingle: async () => {
         if (patch && !error) rows.forEach(row => Object.assign(row, patch));
@@ -457,6 +458,75 @@ test("canceled scratch-card attempts clear while unresolved attempts still requi
   const cleared = await (await getReport()).json();
   assert.equal(cleared.tr.pendingReference, undefined);
   assert.equal(cleared.tr.card, null);
+});
+
+test("checkout retries recover stale missing references without clearing active or new attempts", async t => {
+  const { POST: start } = await import("../app/api/student/scratch-card/start/route");
+  const { POST: verify } = await import("../app/api/student/scratch-card/verify/route");
+  const { clearSettingsCache } = await import("./systemSettings");
+  const { tables } = fixture(t, "student");
+  const reference = "GMC-retry";
+  const order = {
+    id: "purchase-old", reference, amount: 1000, student_id: "pupil", academic_session_id: "old-id",
+    term_code: "term1", status: "pending", card_id: null, created_at: new Date(Date.now() - 3_600_000).toISOString(),
+  };
+  tables.scratch_card_purchases.push(order);
+  tables.result_snapshots[0].report_type = "TR";
+  tables.system_settings.push({ key: "scratch_card", value: { price: 1000, onlineEnabled: true } });
+  clearSettingsCache();
+  const oldKey = process.env.PAYSTACK_SECRET_KEY;
+  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = oldKey;
+    clearSettingsCache();
+  });
+
+  let gatewayStatus = "processing";
+  let initializations = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "https://api.paystack.co/transaction/initialize") {
+      initializations++;
+      return Response.json({ status: true, data: { authorization_url: "https://checkout.paystack.com/retry-fixture" } });
+    }
+    assert.equal(url, "https://api.paystack.co/transaction/verify/" + reference);
+    if (gatewayStatus === "unavailable") return new Response(null, { status: 503 });
+    if (gatewayStatus === "unknown-404") {
+      return Response.json({ status: false, message: "Service unavailable" }, { status: 404 });
+    }
+    if (gatewayStatus === "missing") {
+      return Response.json({ status: false, code: "transaction_not_found" }, { status: 400 });
+    }
+    return Response.json({ status: true, data: { reference, status: gatewayStatus, amount: 100000, currency: "NGN" } });
+  });
+
+  const tryCheckout = () => start(request("/api/student/scratch-card/start", { session: "old", term: "term1" }));
+  for (const status of ["processing", "unavailable", "unknown-404"]) {
+    gatewayStatus = status;
+    assert.equal((await tryCheckout()).status, 409);
+    assert.equal(order.status, "pending");
+  }
+
+  gatewayStatus = "missing";
+  const oldCreatedAt = order.created_at;
+  order.created_at = new Date().toISOString();
+  assert.equal((await tryCheckout()).status, 409);
+  assert.equal(order.status, "pending");
+  assert.equal(initializations, 0);
+
+  order.created_at = oldCreatedAt;
+  const opened = await tryCheckout();
+  assert.equal(opened.status, 200);
+  assert.notEqual((await opened.json()).reference, reference);
+  assert.equal(order.status, "failed");
+  assert.equal(initializations, 1);
+
+  // A late success for the old reference must still be recorded.
+  gatewayStatus = "success";
+  assert.equal((await verify(request("/api/student/scratch-card/verify", { reference }))).status, 200);
+  assert.equal(order.status, "success");
+  assert.equal(tables.scratch_cards.length, 1);
+  assert.equal(tables.scratch_cards[0].payment_reference, reference);
 });
 
 test("students see their scratch-card receipt but only admins see duplicate payment records", async t => {

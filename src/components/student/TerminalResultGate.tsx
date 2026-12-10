@@ -35,6 +35,17 @@ interface Props {
 }
 
 const naira = (n: number) => `₦${n.toLocaleString("en-NG")}`;
+const checkoutStorageKey = (reference: string) => `scratch-card-checkout:${reference}`;
+
+function paystackCheckoutUrl(value: unknown) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    return url.origin === "https://checkout.paystack.com" && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 async function post(path: string, body: unknown) {
   const res = await fetch(path, {
@@ -106,16 +117,39 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
     setMessage(null);
     try {
       const { res, json } = await post("/api/student/scratch-card/start", { session, term });
-      if (json.hasCard || json.pendingReference) {
+      if (json.hasCard) {
         onRefresh();
-        setBusy(null);
+        return;
+      }
+      if (typeof json.pendingReference === "string" && json.pendingReference) {
+        let savedCheckout: string | null = null;
+        try {
+          savedCheckout = paystackCheckoutUrl(sessionStorage.getItem(checkoutStorageKey(json.pendingReference)));
+        } catch {
+          // Private browsing or browser settings can make session storage unavailable.
+        }
+        if (savedCheckout) {
+          window.location.assign(savedCheckout);
+          return;
+        }
+        onRefresh();
+        setMessage({ kind: "info", text: "This checkout is still unconfirmed. Check its payment status or ask the school to check the reference if you already canceled." });
         return;
       }
       if (!res.ok || !json.ok) throw new Error(json.error || "Could not start the payment.");
-      if (!json.authorizationUrl) throw new Error("Paystack did not return a checkout link.");
-      window.location.assign(json.authorizationUrl);
-    } catch (e: any) {
-      setMessage({ kind: "error", text: e.message });
+      const checkoutUrl = paystackCheckoutUrl(json.authorizationUrl);
+      if (!checkoutUrl) throw new Error("Paystack did not return a valid checkout link.");
+      if (typeof json.reference === "string" && json.reference) {
+        try {
+          sessionStorage.setItem(checkoutStorageKey(json.reference), checkoutUrl);
+        } catch {
+          // Checkout can still open when the browser disallows session storage.
+        }
+      }
+      window.location.assign(checkoutUrl);
+    } catch (e) {
+      setMessage({ kind: "error", text: e instanceof Error ? e.message : "Could not start the payment." });
+    } finally {
       setBusy(null);
     }
   }
@@ -206,21 +240,21 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
                 {tr.pendingReference && (
                   <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4">
                     <h4 className="font-bold text-slate-900">Payment status unconfirmed</h4>
-                    <p className="text-sm text-slate-700">We couldn’t confirm the status of an earlier checkout for this term. Check its status before paying again.</p>
+                    <p className="text-sm text-slate-700">We couldn’t confirm the status of an earlier checkout for this term.</p>
                     <Link className="inline-block rounded bg-slate-900 px-4 py-2 text-sm font-bold text-white"
                       href={"/student/scratch-card-payment?reference=" + encodeURIComponent(tr.pendingReference)}>
                       Check payment status
                     </Link>
                   </div>
                 )}
-                {tr.onlineEnabled && !tr.pendingReference && (
+                {tr.onlineEnabled && (
                   <button
                     type="button"
                     onClick={payOnline}
                     disabled={!!busy}
                     className="w-full px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm font-bold disabled:opacity-40 cursor-pointer"
                   >
-                    {busy === "pay" ? "Opening payment…" : `Pay ${naira(price)} online`}
+                    {busy === "pay" ? "Checking payment…" : tr.pendingReference ? "Check and continue payment" : `Pay ${naira(price)} online`}
                   </button>
                 )}
                 <p className="text-xs text-slate-500">
