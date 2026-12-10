@@ -251,6 +251,7 @@ export async function evaluatePortalAccess(service: SupabaseClient, studentId: s
 export interface PaystackTransaction {
   status?: string;
   amount?: number;
+  fees?: number | null;
   currency?: string;
   reference?: string;
   metadata?: Record<string, any> | null;

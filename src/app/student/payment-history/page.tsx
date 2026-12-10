@@ -60,7 +60,10 @@ export default function StudentPaymentHistoryPage() {
         </Link>
       </header>
 
-      <div className="p-6 max-w-5xl mx-auto w-full flex-1">
+      <div className="p-6 max-w-5xl mx-auto w-full flex-1 space-y-4">
+        <Link href="/student/scratch-card-payment" className="inline-block text-sm font-semibold underline">
+          Terminal Result scratch card payments
+        </Link>
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
