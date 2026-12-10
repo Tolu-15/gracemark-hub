@@ -306,6 +306,7 @@ async function confirmCardPurchase(
     if (!email) return;
     const session = Array.isArray(purchase.academic_sessions) ? purchase.academic_sessions[0] : purchase.academic_sessions;
     const amount = (Number(txn.amount) / 100).toLocaleString("en-NG", { style: "currency", currency: "NGN" });
+    const historyUrl = "https://www.gracemarkportal.com.ng/student/scratch-card-payment";
     await sendCustomEmail({
       toEmail: email,
       subject: "GraceMark Academy — Scratch card payment receipt",
@@ -315,8 +316,9 @@ async function confirmCardPurchase(
         `Term: ${purchase.term_code?.replace(/^term(\d+)$/i, "Term $1")} · ${session?.name || ""}`,
         `Amount paid: ${amount}`,
         `Payment reference: ${reference}`,
-        ...(cardId ? [] : ["The student already had a card. Contact the school with this reference for a refund or credit."]),
-        `View or print the receipt: https://www.gracemarkportal.com.ng/student/scratch-card-payment?reference=${encodeURIComponent(reference)}`,
+        cardId
+          ? `View or print the receipt: ${historyUrl}?reference=${encodeURIComponent(reference)}`
+          : `View payment history: ${historyUrl}`,
       ].join("\n"),
     });
   } catch (err) {
