@@ -528,11 +528,14 @@ export async function buildClassReports(
         incompleteMarks.push(student.name);
       }
     }
-    if (invalidTotals.length || (managedOpened !== null && daily.sessionsRecorded > managedOpened)) {
+    const classExceedsOpened = managedOpened !== null && daily.sessionsRecorded > managedOpened;
+    if (invalidTotals.length || classExceedsOpened) {
       issues.push({
         level: "block",
         code: "attendance_exceeds_opened",
-        message: "Recorded attendance exceeds the term total. Review attendance sessions in Academic Setup before publishing.",
+        message: classExceedsOpened
+          ? `This class has ${daily.sessionsRecorded} recorded AM/PM attendance sessions, including absences. Academic Setup lists ${managedOpened} sessions opened. Verify the term total or correct the register before publishing.`
+          : "Some students have more recorded attendance sessions than their sessions opened. Review the affected students’ attendance totals before publishing.",
         details: invalidTotals,
       });
     }

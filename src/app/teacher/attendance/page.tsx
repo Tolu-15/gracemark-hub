@@ -102,6 +102,7 @@ export default function TeacherAttendancePage() {
   const [classesLoaded, setClassesLoaded] = useState(false);
   const [classError, setClassError] = useState<string | null>(null);
   const [managedDays, setManagedDays] = useState<number | null>(null);
+  const [recordedSessions, setRecordedSessions] = useState(0);
   const [defaultTimesOpened, setDefaultTimesOpened] = useState(120);
 
   const [selectedDate, setSelectedDate] = useState(() => {
@@ -116,6 +117,7 @@ export default function TeacherAttendancePage() {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const registerReady = registerKey === loadedRegisterKey && !loading && !loadError;
+  const exceedsTermTotal = managedDays !== null && recordedSessions > managedDays;
   const hasManualTotals = students.some((student) => !student.hasDailyRecords);
   const hasSummaryEdits = students.some((student) => !student.hasDailyRecords && changedManualTotals(student, student.savedTotals));
   const hasDailyEdits = students.some((student) => Object.keys(changedDailyMarks(student, student.savedMarks)).length > 0);
@@ -212,6 +214,7 @@ export default function TeacherAttendancePage() {
       if (request.signal.aborted) return;
 
       setManagedDays(data.managedDays ?? null);
+      setRecordedSessions(data.totalSessionsRecorded ?? 0);
       const serverOpened = data.managedDays ?? data.students?.[0]?.timesOpened ?? 120;
       setDefaultTimesOpened(serverOpened);
       const nextStudents: StudentAttendance[] = (data.students || []).map((student: {
@@ -632,6 +635,28 @@ export default function TeacherAttendancePage() {
           )}
         </div>
       </div>
+
+      {registerReady && (
+        <div className={`rounded-xl border px-4 py-3 text-xs ${
+          exceedsTermTotal ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-white text-slate-700"
+        }`}>
+          <dl className="flex flex-wrap gap-x-6 gap-y-1">
+            <div className="flex items-baseline gap-2">
+              <dt>Class sessions recorded (AM + PM)</dt>
+              <dd className="font-bold tabular-nums">{recordedSessions}</dd>
+            </div>
+            <div className="flex items-baseline gap-2">
+              <dt>Configured term sessions</dt>
+              <dd className="font-bold tabular-nums">{managedDays ?? "Not set"}</dd>
+            </div>
+          </dl>
+          {exceedsTermTotal && (
+            <p className="mt-1 font-semibold" role="status">
+              Recorded sessions exceed the configured term total. Review the register and the term total in Academic Setup.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Main Table */}
       <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden">

@@ -131,7 +131,7 @@ export async function GET(req: NextRequest) {
   try {
     const session = await resolveSession(service, searchParams.get("session"));
     if (!session) {
-      return NextResponse.json({ ok: true, students: [] });
+      return NextResponse.json({ ok: true, students: [], managedDays: null, totalSessionsRecorded: 0, datesCount: 0 });
     }
 
     if (!(await canManageClass(authorization.actor, classId, session.id))) {
@@ -143,7 +143,7 @@ export async function GET(req: NextRequest) {
     const managedDays = termConfig?.school_days_managed ? Number(termConfig.school_days) : null;
     const roster = await loadEnrollments(service, classId, session.id, session.is_current);
     if (!roster.length) {
-      return NextResponse.json({ ok: true, students: [] });
+      return NextResponse.json({ ok: true, students: [], managedDays, totalSessionsRecorded: 0, datesCount: 0 });
     }
     const enrollmentIds = roster.map((r) => r.enrollmentId);
 
