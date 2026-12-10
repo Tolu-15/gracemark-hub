@@ -459,6 +459,32 @@ test("canceled scratch-card attempts clear while unresolved attempts still requi
   assert.equal(cleared.tr.card, null);
 });
 
+test("students see their scratch-card receipt but only admins see duplicate payment records", async t => {
+  const { POST: verify } = await import("../app/api/student/scratch-card/verify/route");
+  const { GET: resolutions } = await import("../app/api/payment-resolutions/route");
+  const { tables } = fixture(t, "student");
+  const order = { amount: 1000, student_id: "pupil", term_code: "term1", updated_at: "2026-12-10T00:00:00Z" };
+  const original = { ...order, reference: "GMC-original", status: "success" };
+  const extra = { ...order, reference: "GMC-extra", status: "duplicate" };
+  tables.scratch_card_purchases.push(original, extra, { ...original, reference: "GMC-other", student_id: "other" });
+  tables.duplicate_card_payments = [{ id: "extra", reference: extra.reference, amount: extra.amount }];
+  tables.duplicate_fee_payments = [];
+
+  const history = await (await verify(request("/", {}))).json();
+  assert.deepEqual(history.receipts.map((receipt: { reference: string }) => receipt.reference), [original.reference]);
+  const receipt = await (await verify(request("/", { reference: original.reference }))).json();
+  assert.equal(receipt.receipt.reference, original.reference);
+  assert.deepEqual(await (await verify(request("/", { reference: extra.reference }))).json(), { ok: true, status: "received" });
+  assert.equal((await resolutions(request("/api/payment-resolutions"))).status, 403);
+
+  tables.users[0].role = "admin";
+  const adminResponse = await resolutions(request("/api/payment-resolutions"));
+  assert.equal(adminResponse.status, 200);
+  const { rows } = await adminResponse.json();
+  assert.equal(rows[0].reference, extra.reference);
+  assert.equal(rows[0].source, "card");
+});
+
 test("scratch-card refunds preserve access, enforce the amount received and reject stale edits", async t => {
   const { tables } = fixture(t, "admin");
   const { PATCH } = await import("../app/api/admin/scratch-cards/route");

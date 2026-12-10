@@ -1,22 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiActor } from "@/lib/apiAuth";
 import { isCardIssuer } from "@/lib/scratchCards";
-import { findStudentForActor } from "@/lib/financeServer";
 import { fetchAll } from "@/lib/fetchAll";
 
 export async function GET(req: NextRequest) {
-  const auth = await requireApiActor(req, ["admin","student"],{allowLockedStudent:true});
+  const auth = await requireApiActor(req, ["admin"]);
   if ("response" in auth) return auth.response;
-  const {service,role,authId,dbUserId} = auth.actor;
-  const own = role==="student" ? await findStudentForActor(service,authId,dbUserId) : null;
-  if (role==="student" && !own) return NextResponse.json({error:"Student unavailable."},{status:403});
-  const groups = await Promise.all(["card","fee"].map(async source => {
-    const rows = await fetchAll((from,to)=>{
-    let q = service.from(source==="card"?"duplicate_card_payments":"duplicate_fee_payments").select("*");
-    if (own) q=q.eq("student_id",own.id);
-    return q.order("created_at",{ascending:false}).order("id").range(from,to);
-  });
-    return rows.map(row=>({...row,source,canResolve:role==="admin" && (source==="fee" || isCardIssuer(auth.actor))}));
+  const { service } = auth.actor;
+  const groups = await Promise.all((["card", "fee"] as const).map(async source => {
+    const table = source === "card" ? "duplicate_card_payments" : "duplicate_fee_payments";
+    const rows = await fetchAll((from, to) => service.from(table).select("*")
+      .order("created_at", { ascending: false }).order("id").range(from, to));
+    return rows.map(row => ({ ...row, source, canResolve: source === "fee" || isCardIssuer(auth.actor) }));
   }));
   return NextResponse.json({rows:groups.flat()});
 }

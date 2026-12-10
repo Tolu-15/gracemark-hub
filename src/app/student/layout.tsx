@@ -74,7 +74,6 @@ const studentNavItems: NavItem[] = [
       </svg>
     ),
   },
-  { label: "Payment resolutions", href: "/student/payment-resolutions" },
   { label: "Result corrections", href: "/student/corrections" },
   {
     label: "Bio Profile",

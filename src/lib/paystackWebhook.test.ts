@@ -50,7 +50,7 @@ function fixture(t: TestContext, purchases: ReturnType<typeof purchase>[]) {
         reference, status: "success", amount: paid, currency: "NGN", customer: { email: "parent@example.test" },
       } });
   });
-  const receipt = t.mock.method(email, "sendCustomEmail", async () => {});
+  const receipt = t.mock.method(email, "sendCustomEmail", async (_params: Parameters<typeof email.sendCustomEmail>[0]) => {});
   t.mock.method(settings, "getCardSettings", async () => ({ price: amount, viewsAllowed: 1, onlineEnabled: true }));
   const blocked = new Set<string>();
 
@@ -161,4 +161,7 @@ test("concurrent signed charges and webhook replays activate one card per payer"
   assert.equal(extra.card_id, null);
   assert.equal(cards.length, purchases.length);
   assert.equal(receipt.mock.callCount(), purchases.length + 1);
+  const [{ message }] = receipt.mock.calls.at(-1)!.arguments;
+  assert.match(message, /Payment reference: GMC-second-charge/);
+  assert.doesNotMatch(message, /duplicate|refund|credit|\?reference=/i);
 });

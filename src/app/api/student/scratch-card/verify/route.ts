@@ -27,12 +27,11 @@ export async function POST(req: NextRequest) {
       .select("reference, status, amount, term_code, updated_at, academic_sessions(name), students(name)")
       .eq("student_id", student.id);
     const receipt = (order: {
-      reference: string; status: string; amount: number | string; term_code: string; updated_at: string;
+      reference: string; amount: number | string; term_code: string; updated_at: string;
       students: { name: string } | { name: string }[] | null;
       academic_sessions: { name: string } | { name: string }[] | null;
     }) => ({
       reference: order.reference,
-      status: order.status,
       student: (Array.isArray(order.students) ? order.students[0] : order.students)?.name ?? "",
       amount: Number(order.amount),
       term: order.term_code.replace(/^term(\d+)$/i, "Term $1"),
@@ -40,7 +39,7 @@ export async function POST(req: NextRequest) {
       paidAt: order.updated_at,
     });
     if (!reference) {
-      const { data, error } = await purchases().in("status", ["success", "duplicate"]).order("updated_at", { ascending: false });
+      const { data, error } = await purchases().eq("status", "success").order("updated_at", { ascending: false });
       if (error) throw error;
       return NextResponse.json({ ok: true, receipts: (data || []).map(receipt) });
     }
@@ -73,7 +72,11 @@ export async function POST(req: NextRequest) {
         metadata: { student_id: student.id, reference },
       });
     }
-    return NextResponse.json({ ok: true, status: order.status, receipt: receipt(order) });
+    return NextResponse.json({
+      ok: true,
+      status: "received",
+      ...(order.status === "success" && { receipt: receipt(order) }),
+    });
   } catch (err) {
     console.error("Scratch card verification error:", err);
     return NextResponse.json({ ok: false, error: "Could not load your payment details. Please try again." }, { status: 500 });

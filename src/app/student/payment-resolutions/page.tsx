@@ -1,5 +1,5 @@
-import { PaymentResolutions } from "@/components/shared/SchoolFollowUp";
+import { redirect } from "next/navigation";
 
 export default function Page() {
-  return <PaymentResolutions />;
+  redirect("/student/payment-history");
 }

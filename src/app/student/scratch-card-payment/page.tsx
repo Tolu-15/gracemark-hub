@@ -3,13 +3,11 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { PaymentResolutions } from "@/components/shared/SchoolFollowUp";
 import { getAuthHeaders } from "@/lib/supabase/client";
 
 interface Receipt {
   reference: string;
   student: string;
-  status: string;
   amount: number;
   term: string;
   session: string;
@@ -34,6 +32,7 @@ function PaymentDetails({ reference }: { reference: string }) {
   const [message, setMessage] = useState(loading);
   const [attempt, setAttempt] = useState(0);
   const [canRetry, setCanRetry] = useState(false);
+  const [showReference, setShowReference] = useState(Boolean(reference));
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
 
@@ -58,11 +57,12 @@ function PaymentDetails({ reference }: { reference: string }) {
         }
         if (result.status === "closed") {
           setMessage("This checkout ended without a payment. Return to your results to start again.");
-        } else if (result.receipt) {
-          setReceipt(result.receipt);
-          setMessage(result.status === "duplicate"
-            ? "Payment received. You already have a card for this term. Give the school this reference for a refund or credit."
-            : "Payment confirmed. You can now view and print your terminal result.");
+        } else if (result.status === "received") {
+          setShowReference(false);
+          setReceipt(result.receipt ?? null);
+          setMessage(result.receipt
+            ? "Payment confirmed. You can now view and print your terminal result."
+            : "Payment received. You can return to your results.");
         } else {
           setReceipts(result.receipts);
           setMessage(result.receipts.length ? "" : "Your confirmed scratch card payments will appear here.");
@@ -108,10 +108,9 @@ function PaymentDetails({ reference }: { reference: string }) {
               <div><dt className="font-semibold">Payment date</dt><dd>{date.format(new Date(receipt.paidAt))}</dd></div>
               <div><dt className="font-semibold">Payment reference</dt><dd className="break-all font-mono">{receipt.reference}</dd></div>
             </dl>
-            {receipt.status === "duplicate" && <p className="text-sm">An existing card was on file. Contact the school about this payment.</p>}
           </article>
         </>
-      ) : reference ? (
+      ) : showReference ? (
         <p className="select-all break-all font-mono text-sm">{reference}</p>
       ) : receipts.length > 0 && (
         <ul className="divide-y divide-slate-200 rounded-lg border border-slate-200">
@@ -137,7 +136,6 @@ function PaymentDetails({ reference }: { reference: string }) {
         {reference && <Link className="text-sm font-semibold underline" href="/student/scratch-card-payment">Payment history</Link>}
         <Link className="text-sm font-semibold underline" href="/student/result">Go to my results</Link>
       </div>
-      <PaymentResolutions />
     </main>
   );
 }
