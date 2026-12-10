@@ -79,9 +79,26 @@ test("terminal reports use saved weekday sessions and preserve summary-only atte
 test("attendance over the configured term total blocks publication", async () => {
   const { service } = fixture(4);
   const build = await buildClassReports(service, options);
-  assert.ok(build.issues.some((issue) =>
-    issue.level === "block" && issue.code === "attendance_exceeds_opened" && issue.details.includes("recorded")
-  ));
+  const issue = build.issues.find((issue) => issue.code === "attendance_exceeds_opened");
+  assert.equal(issue?.level, "block");
+  assert.ok(issue.details.includes("recorded"));
+  assert.match(issue.message, /5 recorded AM\/PM attendance sessions, including absences/);
+  assert.match(issue.message, /Academic Setup lists 4 sessions opened/);
+  assert.equal(build.reports.find((report) => report.student.id === "recorded")?.attendance?.present, 3);
+});
+
+test("publication reports the class-wide overage when individual students fit the term total", async () => {
+  const { service, tables } = fixture(2);
+  tables.attendance_records = [
+    { enrollment_id: "enrolled-recorded", term: "term1", date: "2026-12-07", am_present: true, pm_present: false },
+    { enrollment_id: "enrolled-manual", term: "term1", date: "2026-12-08", am_present: true, pm_present: null },
+  ];
+  const build = await buildClassReports(service, options);
+  const issue = build.issues.find((item) => item.code === "attendance_exceeds_opened");
+  assert.equal(issue?.level, "block");
+  assert.deepEqual(issue.details, []);
+  assert.match(issue.message, /3 recorded AM\/PM attendance sessions/);
+  assert.match(issue.message, /Academic Setup lists 2 sessions opened/);
 });
 
 test("reports warn about daily marks missing from a recorded class session", async () => {
