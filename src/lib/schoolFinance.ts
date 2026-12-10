@@ -1,3 +1,4 @@
+import type { ScratchCardPaymentRecord } from "./financeServer";
 import { getAuthHeaders } from "./supabase/client";
 import { getAppSettings } from "./appSettings";
 
@@ -97,16 +98,26 @@ export async function evaluateStudentPortalAccess(studentId: string) {
 }
 
 /** All invoices and successful payments for the signed-in student (server-built). */
-export async function getStudentHistory(studentId: string): Promise<{ invoices: any[]; payments: any[] }> {
+export async function getStudentHistory(studentId: string): Promise<{
+  invoices: any[];
+  payments: any[];
+  scratchCardPayments: ScratchCardPaymentRecord[] | null;
+}> {
+  const unavailable = { invoices: [], payments: [], scratchCardPayments: null };
   try {
     const res = await fetch(`/api/student/finance?student_id=${encodeURIComponent(studentId)}&history=1`, {
       headers: await getAuthHeaders(),
       cache: "no-store",
     });
     const json = await res.json();
-    return json.ok ? { invoices: json.invoices || [], payments: json.payments || [] } : { invoices: [], payments: [] };
+    if (!json.ok) return unavailable;
+    return {
+      invoices: json.invoices || [],
+      payments: json.payments || [],
+      scratchCardPayments: json.scratchCardPayments ?? null,
+    };
   } catch (err) {
     console.error("Payment history load error:", err);
-    return { invoices: [], payments: [] };
+    return unavailable;
   }
 }

@@ -9,7 +9,6 @@ interface Receipt {
   reference: string;
   student: string;
   amount: number;
-  feeBreakdown?: { fee: number; net: number } | null;
   term: string;
   session: string;
   paidAt: string;
@@ -112,14 +111,6 @@ function PaymentDetails({ reference }: { reference: string }) {
               <div><dt className="font-semibold">Student</dt><dd>{receipt.student}</dd></div>
               <div><dt className="font-semibold">Term and session</dt><dd>{receipt.term} · {receipt.session}</dd></div>
               <div><dt className="font-semibold">Amount paid</dt><dd>{money.format(receipt.amount)}</dd></div>
-              {receipt.feeBreakdown ? (
-                <>
-                  <div><dt className="font-semibold">Paystack fee</dt><dd>{money.format(receipt.feeBreakdown.fee)}</dd></div>
-                  <div><dt className="font-semibold">Net after Paystack fee</dt><dd>{money.format(receipt.feeBreakdown.net)}</dd></div>
-                </>
-              ) : (
-                <div><dt className="font-semibold">Paystack fee</dt><dd>Unavailable</dd></div>
-              )}
               <div><dt className="font-semibold">Payment date</dt><dd>{date.format(new Date(receipt.paidAt))}</dd></div>
               <div><dt className="font-semibold">Payment reference</dt><dd className="break-all font-mono">{receipt.reference}</dd></div>
             </dl>
