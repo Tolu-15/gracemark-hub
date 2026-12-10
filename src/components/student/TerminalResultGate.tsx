@@ -205,8 +205,8 @@ export default function TerminalResultGate({ session, term, termLabel, studentNa
               <div className="space-y-2">
                 {tr.pendingReference && (
                   <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4">
-                    <h4 className="font-bold text-slate-900">Checking payment status</h4>
-                    <p className="text-sm text-slate-700">Paystack is still confirming your last payment attempt. Check its status before paying again.</p>
+                    <h4 className="font-bold text-slate-900">Payment status unconfirmed</h4>
+                    <p className="text-sm text-slate-700">We couldn’t confirm the status of an earlier checkout for this term. Check its status before paying again.</p>
                     <Link className="inline-block rounded bg-slate-900 px-4 py-2 text-sm font-bold text-white"
                       href={"/student/scratch-card-payment?reference=" + encodeURIComponent(tr.pendingReference)}>
                       Check payment status

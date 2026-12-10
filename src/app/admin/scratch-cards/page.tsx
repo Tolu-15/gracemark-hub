@@ -199,6 +199,25 @@ export default function AdminScratchCardsPage() {
     }
   }
 
+  async function closeUnpaid(reference: string) {
+    if (!window.confirm(`Did you confirm in Paystack that ${reference} was canceled and no payment was received?`)) return;
+    setBusy(`close:${reference}`);
+    setError(null);
+    try {
+      const { res, json } = await api("/api/admin/scratch-cards", {
+        method: "PATCH",
+        body: JSON.stringify({ action: "close_unpaid", reference, confirmedUnpaid: true }),
+      });
+      await load();
+      if (!res.ok || !json.ok) throw new Error(json.error || "Could not close the checkout.");
+      flash("Unpaid checkout closed. The student can retry once all outstanding checkouts are resolved.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not close the checkout.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function recordRefund(card: Card) {
     const input = window.prompt("Total already refunded to this payer in naira (including earlier refunds). This records a refund paid outside the portal.", String(card.amountPaid));
     if (input === null) return;
@@ -252,6 +271,12 @@ export default function AdminScratchCardsPage() {
                   {a.status === "duplicate"
                     ? "paid, but the student already had a card for that term. Refund or credit it."
                     : `payment started ${fmt(a.createdAt)} and is still unconfirmed. Check it in Paystack.`}
+                  {canIssue && a.status === "pending" && (
+                    <button type="button" disabled={!!busy} onClick={() => closeUnpaid(a.reference)}
+                      className="ml-2 font-semibold underline disabled:opacity-50">
+                      Close canceled checkout
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -451,6 +476,12 @@ export default function AdminScratchCardsPage() {
                         {c.amountPaid === 0 && c.amount > 0 && <div>Order {naira(c.amount)}</div>}
                         {c.refunded > 0 && <div>Refunded {naira(c.refunded)}</div>}</td>
                       <td className="px-4 py-2.5 text-right">
+                        {canIssue && c.paymentStatus === "pending" && c.paymentReference && (
+                          <button type="button" disabled={!!busy} onClick={() => closeUnpaid(c.paymentReference!)}
+                            className="block px-2 py-1 underline disabled:opacity-50">
+                            Close canceled checkout
+                          </button>
+                        )}
                         {canIssue && c.amountPaid > c.refunded && <button type="button" disabled={!!busy} onClick={() => recordRefund(c)} className="block px-2 py-1 underline">Record paid refund</button>}
                         {canIssue && (c.status === "issued" || c.status === "active") && (
                           <button

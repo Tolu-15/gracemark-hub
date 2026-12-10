@@ -1,10 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiActor } from "@/lib/apiAuth";
 import { logAudit } from "@/lib/audit";
-import { getCurrentSessionAndTerm } from "@/lib/financeServer";
+import { getCurrentSessionAndTerm, lookupPaystackReference, REF_PREFIX } from "@/lib/financeServer";
 import { isTermCode } from "@/lib/serverContext";
 import { getCardSettings } from "@/lib/systemSettings";
-import { generatePin, generateSerial, hashPin, isCardIssuer, getCardState, reconcileCardPurchase } from "@/lib/scratchCards";
+import {
+  applyCardPayment,
+  closeUnpaidCardPurchase,
+  generatePin,
+  generateSerial,
+  getCardState,
+  hashPin,
+  isCardIssuer,
+  isUnpaidCheckoutStatus,
+  reconcileCardPurchase,
+} from "@/lib/scratchCards";
 
 const one = <T,>(v: T | T[] | null | undefined): T | undefined => (Array.isArray(v) ? v[0] : v ?? undefined);
 
@@ -12,7 +22,7 @@ const one = <T,>(v: T | T[] | null | undefined): T | undefined => (Array.isArray
  * GET   — every admin can see sales; `canIssue` says whether this admin may issue/revoke.
  * POST  — { student_id, term, source: "offline" | "complimentary", session_id?, amount_received? }
  *         issues a PIN card for one student. Only the named card issuers may do this.
- * PATCH — { card_id, reason? } revokes a card. Only the named card issuers may do this.
+ * PATCH — records refunds, closes unpaid checkouts, or revokes a card. Card issuers only.
  */
 export async function GET(req: NextRequest) {
   const authorization = await requireApiActor(req, ["admin"]);
@@ -193,14 +203,58 @@ export async function PATCH(req: NextRequest) {
   const { actor } = authorization;
   const { service } = actor;
   if (!isCardIssuer(actor)) {
-    return NextResponse.json({ ok: false, error: "Only authorised card issuers can record refunds or revoke cards." }, { status: 403 });
+    return NextResponse.json({ ok: false, error: "Only authorised card issuers can manage scratch card payments or revoke cards." }, { status: 403 });
   }
 
-  let body: { card_id?: string; reason?: string; action?: string; entryId?: string; previous?: number; refunded?: number };
+  let body: { card_id?: string; reason?: string; action?: string; reference?: string; confirmedUnpaid?: boolean; entryId?: string; previous?: number; refunded?: number };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ ok: false, error: "Invalid JSON body." }, { status: 400 });
+  }
+  if (body.action === "close_unpaid") {
+    const reference = typeof body.reference === "string" ? body.reference.trim() : "";
+    if (body.confirmedUnpaid !== true || !reference.startsWith(`${REF_PREFIX.card}-`) || reference.length > 120) {
+      return NextResponse.json({ error: "Confirm in Paystack that this exact reference was canceled and no payment was received." }, { status: 400 });
+    }
+    try {
+      const { data: order, error } = await service.from("scratch_card_purchases")
+        .select("status").eq("reference", reference).maybeSingle();
+      if (error) throw error;
+      if (order?.status === "failed") return NextResponse.json({ ok: true });
+      if (order?.status !== "pending") {
+        return NextResponse.json({ error: "Only a pending checkout can be closed as unpaid." }, { status: 409 });
+      }
+
+      const txn = await lookupPaystackReference(reference).catch(() => null);
+      if (txn?.status === "success") {
+        const payment = await applyCardPayment(service, txn);
+        const error = payment.ok
+          ? "Paystack confirmed a payment for this reference. Refresh to see the updated history."
+          : payment.error;
+        return NextResponse.json({ error }, { status: 409 });
+      }
+      if (txn && !isUnpaidCheckoutStatus(txn.status)) {
+        return NextResponse.json({ error: "Paystack still reports a status that needs review. Check this reference again before closing it." }, { status: 409 });
+      }
+
+      // A card issuer can act on the status they verified in Paystack when verification returns no transaction.
+      const orderId = await closeUnpaidCardPurchase(service, reference);
+      if (!orderId) {
+        return NextResponse.json({ error: "The checkout changed while you were checking it. Refresh and review its status." }, { status: 409 });
+      }
+      await logAudit(actor, {
+        action: "scratch_card.checkout_closed_unpaid",
+        entityType: "scratch_card_purchase",
+        entityId: orderId,
+        summary: "Closed a scratch card checkout after confirming in Paystack that no payment was received",
+        metadata: { reference, paystack_status: txn?.status ?? null },
+      });
+      return NextResponse.json({ ok: true });
+    } catch (error) {
+      console.error("Could not close scratch card checkout:", error);
+      return NextResponse.json({ error: "Could not close the checkout. Refresh and check its status." }, { status: 503 });
+    }
   }
   if (body.action === "record_refund") {
     const { previous, refunded, entryId } = body;
