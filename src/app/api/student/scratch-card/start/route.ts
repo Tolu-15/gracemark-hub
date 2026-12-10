@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, hasCard: true, error: "You already have a scratch card for this term." }, { status: 409 });
     }
     if (pendingReference) {
-      return NextResponse.json({ ok: false, pendingReference, error: "Checking your payment status. Try again shortly." }, { status: 409 });
+      return NextResponse.json({ ok: false, pendingReference, error: "Online checkout is unavailable for this term right now. Please try again shortly." }, { status: 409 });
     }
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -61,12 +61,13 @@ export async function POST(req: NextRequest) {
     }
     const purchase = await createPurchase(service, { studentId: student.id, sessionId: enrollment.sessionId, termCode: term });
     if (!purchase) {
-      return NextResponse.json({ ok: false, error: "A checkout was started in another request. Refresh to check its status." }, { status: 409 });
+      return NextResponse.json({ ok: false, error: "A checkout is already opening. Please try again shortly." }, { status: 409 });
     }
     const { reference, amount } = purchase;
     const returnUrl = new URL("/student/scratch-card-payment", req.url);
-    const cancelUrl = new URL(returnUrl);
-    cancelUrl.searchParams.set("reference", reference);
+    const cancelUrl = new URL("/student/result", req.url);
+    cancelUrl.searchParams.set("session", session);
+    cancelUrl.searchParams.set("term", term);
     const response = await fetch("https://api.paystack.co/transaction/initialize", {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY?.trim()}`, "Content-Type": "application/json" },

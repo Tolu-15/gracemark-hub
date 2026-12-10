@@ -4,6 +4,9 @@ import { logAudit } from "@/lib/audit";
 import { findStudentForActor } from "@/lib/financeServer";
 import { reconcileCardPurchase } from "@/lib/scratchCards";
 
+const nameOf = (relation: { name: string } | { name: string }[] | null) =>
+  (Array.isArray(relation) ? relation[0] : relation)?.name ?? "";
+
 /** Returns the signed-in student's confirmed receipts or checks a single checkout. */
 export async function POST(req: NextRequest) {
   const authorization = await requireApiActor(req, ["student"]);
@@ -32,10 +35,10 @@ export async function POST(req: NextRequest) {
       academic_sessions: { name: string } | { name: string }[] | null;
     }) => ({
       reference: order.reference,
-      student: (Array.isArray(order.students) ? order.students[0] : order.students)?.name ?? "",
+      student: nameOf(order.students),
       amount: Number(order.amount),
       term: order.term_code.replace(/^term(\d+)$/i, "Term $1"),
-      session: (Array.isArray(order.academic_sessions) ? order.academic_sessions[0] : order.academic_sessions)?.name ?? "",
+      session: nameOf(order.academic_sessions),
       paidAt: order.updated_at,
     });
     if (!reference) {
@@ -60,7 +63,9 @@ export async function POST(req: NextRequest) {
     if (order.status === "pending") {
       return NextResponse.json({ ok: false, error: "We couldn’t confirm this checkout yet. Check again shortly. If you canceled it and still see this message, ask the school to check the payment reference." }, { status: 422 });
     }
-    if (order.status === "failed") return NextResponse.json({ ok: true, status: "closed" });
+    if (order.status === "failed") {
+      return NextResponse.json({ ok: true, status: "closed", session: nameOf(order.academic_sessions), term: order.term_code });
+    }
 
     if (previous.status === "pending" || previous.status === "failed") {
       await logAudit(actor, {
