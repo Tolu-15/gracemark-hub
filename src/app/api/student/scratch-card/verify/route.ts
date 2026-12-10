@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
     }
     const order = previous.status === "pending" ? await getPurchase() : previous;
     if (!order || order.status === "pending") {
-      return NextResponse.json({ ok: false, error: "Paystack is still confirming this attempt. Check again shortly." }, { status: 422 });
+      return NextResponse.json({ ok: false, error: "We couldn’t confirm this checkout yet. Check again shortly. If you canceled it and still see this message, ask the school to check the payment reference." }, { status: 422 });
     }
     if (order.status === "failed") return NextResponse.json({ ok: true, status: "closed" });
 

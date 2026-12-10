@@ -70,7 +70,11 @@ function fixture(t: import("node:test").TestContext, role: string) {
       range(start: number, end: number) { rows = rows.slice(start, end + 1); return q; },
       eq(k: string, v: unknown) { rows = rows.filter(r => r[k] === v); return q; },
       in(k: string, vs: unknown[]) { rows = rows.filter(r => vs.includes(r[k])); return q; },
-      maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
+      is(k: string, v: null) { rows = rows.filter(r => (r[k] ?? null) === v); return q; },
+      maybeSingle: async () => {
+        if (patch && !error) rows.forEach(row => Object.assign(row, patch));
+        return { data: rows[0] ?? null, error };
+      },
       single: async () => ({ data: rows[0], error: error ?? (rows.length === 1 ? null : "Expected one row") }),
       upsert: async (value: any) => { writes.push({ table, value }); return { error: null }; },
       insert(value: any) {
@@ -403,6 +407,56 @@ test("returning to a term after checkout recovers the paid order even without a 
   assert.equal((await start(request("/api/student/scratch-card/start", { session: "old", term: "term1" }))).status, 409);
   assert.equal(tables.scratch_cards.length, 1);
   assert.equal(tables.scratch_card_purchases.length, 3);
+});
+
+test("canceled scratch-card attempts clear while unresolved attempts still require verification", async t => {
+  const { PATCH } = await import("../app/api/admin/scratch-cards/route");
+  const cards = await import("./scratchCards");
+  const { tables } = fixture(t, "student");
+  const order = { amount: 1000, student_id: "pupil", academic_session_id: "old-id", term_code: "term1",
+    status: "pending", card_id: null, created_at: new Date().toISOString() };
+  const legacy = { ...order, id: "order-legacy", reference: "GMC-legacy" };
+  const canceled = { ...order, id: "order-canceled", reference: "GMC-canceled" };
+  tables.scratch_card_purchases.push(canceled, legacy);
+  tables.result_snapshots[0].report_type = "TR";
+  const oldKey = process.env.PAYSTACK_SECRET_KEY;
+  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = oldKey;
+  });
+  let legacyStatus: string | null = "ongoing";
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const reference = url.split("/").at(-1);
+    const status = reference === canceled.reference ? " Abandoned " : legacyStatus;
+    return status
+      ? Response.json({ status: true, data: { reference, currency: "NGN", amount: 100000, status } })
+      : Response.json({ status: false, message: "Transaction reference not found" }, { status: 404 });
+  });
+  const getReport = () => report(request("/api/student/report?session=old&term=term1"));
+  const close = (confirmedUnpaid: boolean) => PATCH(new NextRequest("http://localhost/api/admin/scratch-cards", {
+    method: "PATCH", headers: { authorization: "Bearer fixture" },
+    body: JSON.stringify({ action: "close_unpaid", reference: legacy.reference, confirmedUnpaid }),
+  }));
+
+  assert.equal((await (await getReport()).json()).tr.pendingReference, legacy.reference);
+  assert.equal(canceled.status, "failed");
+  assert.equal((await close(true)).status, 403);
+  tables.users[0].role = "admin";
+  t.mock.method(cards, "isCardIssuer", () => true);
+  assert.equal((await close(false)).status, 400);
+  assert.equal((await close(true)).status, 409);
+  assert.equal(legacy.status, "pending");
+  legacyStatus = null;
+  assert.equal((await close(true)).status, 200);
+  assert.equal(legacy.status, "failed");
+  assert.equal((await close(true)).status, 200);
+  assert.equal(tables.audit_logs.length, 1);
+
+  tables.users[0].role = "student";
+  const cleared = await (await getReport()).json();
+  assert.equal(cleared.tr.pendingReference, undefined);
+  assert.equal(cleared.tr.card, null);
 });
 
 test("scratch-card refunds preserve access, enforce the amount received and reject stale edits", async t => {

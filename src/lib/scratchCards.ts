@@ -324,18 +324,30 @@ async function confirmCardPurchase(
   }
 }
 
+export function isUnpaidCheckoutStatus(status?: string) {
+  return ["abandoned", "failed", "cancelled", "canceled"].includes(status?.trim().toLowerCase() || "");
+}
+
+export async function closeUnpaidCardPurchase(service: SupabaseClient, reference: string, studentId?: string) {
+  let order = service.from("scratch_card_purchases")
+    .update({ status: "failed", updated_at: new Date().toISOString() })
+    .eq("reference", reference)
+    .eq("status", "pending")
+    .is("card_id", null);
+  if (studentId) order = order.eq("student_id", studentId);
+  const { data, error } = await order.select("id").maybeSingle();
+  if (error) throw error;
+  return data?.id ?? null;
+}
+
 /** Reconciles a known purchase without interpreting a gateway error as a cancellation. */
 export async function reconcileCardPurchase(service: SupabaseClient, reference: string, studentId?: string) {
   try {
     const txn = await lookupPaystackReference(reference);
-    if (txn?.status === "success" && (await applyCardPayment(service, txn, { studentId })).ok) return;
-    if (txn?.status && ["abandoned", "failed", "cancelled", "canceled"].includes(txn.status)) {
-      let order = service.from("scratch_card_purchases")
-        .update({ status: "failed", updated_at: new Date().toISOString() })
-        .eq("reference", reference)
-        .eq("status", "pending");
-      if (studentId) order = order.eq("student_id", studentId);
-      await order.throwOnError();
+    if (txn?.status === "success") {
+      await applyCardPayment(service, txn, { studentId });
+    } else if (isUnpaidCheckoutStatus(txn?.status)) {
+      await closeUnpaidCardPurchase(service, reference, studentId);
     }
   } catch (err) {
     console.warn("Scratch card payment recovery failed:", reference, (err as Error)?.message);
