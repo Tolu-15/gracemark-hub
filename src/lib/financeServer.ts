@@ -166,6 +166,14 @@ export async function buildStudentFinance(service: SupabaseClient, studentId: st
 }
 
 /** Every invoice and successful payment for a student, shaped for the history / receipt / report pages. */
+export interface ScratchCardPaymentRecord {
+  reference: string;
+  session: string;
+  term: string;
+  amount: number;
+  paidAt: string;
+}
+
 export async function getStudentHistory(service: SupabaseClient, studentId: string) {
   const { data: sData } = await service.from("students").select("*").eq("id", studentId).maybeSingle();
   const cid = (sData as any)?.current_class_id || (sData as any)?.class_id;
@@ -181,11 +189,17 @@ export async function getStudentHistory(service: SupabaseClient, studentId: stri
     classes: { name: className },
   };
 
-  const { data: rows } = await service
-    .from("payment_invoices")
-    .select("*, fee_structures(term, academic_sessions(name)), payment_transactions(*)")
-    .eq("student_id", studentId)
-    .order("issued_at", { ascending: false });
+  const [{ data: rows }, scratchCards] = await Promise.all([
+    service.from("payment_invoices")
+      .select("*, fee_structures(term, academic_sessions(name)), payment_transactions(*)")
+      .eq("student_id", studentId)
+      .order("issued_at", { ascending: false }),
+    service.from("scratch_card_purchases")
+      .select("reference, academic_sessions(name), term_code, amount, updated_at")
+      .eq("student_id", studentId)
+      .eq("status", "success")
+      .order("updated_at", { ascending: false }),
+  ]);
 
   const one = (v: any) => (Array.isArray(v) ? v[0] : v);
   const invoices: any[] = [];
@@ -211,7 +225,16 @@ export async function getStudentHistory(service: SupabaseClient, studentId: stri
     payments.push(...mapped.filter((t: any) => t.status === "success"));
   }
   payments.sort((a, b) => String(b.paid_at).localeCompare(String(a.paid_at)));
-  return { invoices, payments };
+  if (scratchCards.error) console.error("Could not load scratch card payments:", scratchCards.error.message);
+  const scratchCardPayments: ScratchCardPaymentRecord[] | null = scratchCards.error ? null :
+    (scratchCards.data || []).map(row => ({
+      reference: row.reference,
+      session: one(row.academic_sessions)?.name ?? "",
+      term: TERM_NAMES[row.term_code] || row.term_code,
+      amount: Number(row.amount),
+      paidAt: row.updated_at,
+    }));
+  return { invoices, payments, scratchCardPayments };
 }
 
 /** Applies the school's fee-lock policy to a student and returns whether the portal is locked. */
@@ -251,7 +274,6 @@ export async function evaluatePortalAccess(service: SupabaseClient, studentId: s
 export interface PaystackTransaction {
   status?: string;
   amount?: number;
-  fees?: number | null;
   currency?: string;
   reference?: string;
   metadata?: Record<string, any> | null;

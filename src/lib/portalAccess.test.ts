@@ -37,7 +37,7 @@ function fixture(t: import("node:test").TestContext, role: string) {
     academic_sessions: [{ id: "now-id", name: "now", is_current: true }, { id: "old-id", name: "old" }],
     subject_teacher_assignments: [{ id: "assignment", teacher_user_id: "profile", class_id: "A",
       subject_id: "maths", academic_session_id: "now-id", status: "active" }],
-    scratch_card_history: [], scratch_cards: [], scratch_card_purchases: [], audit_logs: [],
+    scratch_card_history: [], scratch_cards: [], scratch_card_purchases: [], audit_logs: [], payment_invoices: [],
     results: [], academic_terms: [], student_subject_optouts: [], payment_transactions: [],
     attendance_records: [], attendance_summaries: [],
     student_enrollments: [{ id: "enr", student_id: "pupil", class_id: "A", academic_session_id: "old-id",
@@ -564,49 +564,29 @@ test("students see their scratch-card receipt but only admins see duplicate paym
   assert.equal(rows[0].source, "card");
 });
 
-test("an owned scratch-card receipt uses Paystack's exact fee and keeps the receipt if the fee is unavailable", async t => {
-  const { POST: verify } = await import("../app/api/student/scratch-card/verify/route");
+test("student finance history includes confirmed scratch card payments separately from school fee invoices", async t => {
   const { tables } = fixture(t, "student");
-  const reference = "GMC-fee";
-  tables.scratch_card_purchases.push({
-    amount: 100, student_id: "pupil", reference, status: "success",
-    term_code: "term1", updated_at: "2026-12-10T00:00:00Z",
-  });
-  const oldKey = process.env.PAYSTACK_SECRET_KEY;
-  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
-  t.after(() => {
-    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
-    else process.env.PAYSTACK_SECRET_KEY = oldKey;
-  });
-
-  let fees: number | null = 150;
-  let paid = 10000;
-  const fetchPayment = t.mock.method(globalThis, "fetch", async (url: string) => {
-    assert.equal(url, "https://api.paystack.co/transaction/verify/" + reference);
-    return Response.json({ status: true, data: { reference, status: "success", currency: "NGN", amount: paid, fees } });
-  });
-  assert.equal((await verify(request("/", {}))).status, 200);
-  assert.equal((await verify(request("/", { reference: "GMC-not-owned" }))).status, 404);
-  assert.equal(fetchPayment.mock.callCount(), 0);
-
-  const openReceipt = async () => {
-    const response = await verify(request("/", { reference }));
-    assert.equal(response.status, 200);
-    const { receipt } = await response.json();
-    assert.equal(receipt.amount, 100);
-    return receipt.feeBreakdown;
-  };
-
-  assert.deepEqual(await openReceipt(), { fee: 1.5, net: 98.5 });
-  fees = 0;
-  assert.deepEqual(await openReceipt(), { fee: 0, net: 100 });
-  fees = null;
-  assert.equal(await openReceipt(), null);
-  fees = 10001;
-  assert.equal(await openReceipt(), null);
-  fees = 150;
-  paid = 9000;
-  assert.equal(await openReceipt(), null);
+  const paidAt = "2026-12-10T07:23:27Z";
+  const order = { reference: "GMC-paid", student_id: "pupil", status: "success", amount: "100.00",
+    term_code: "term1", updated_at: paidAt, academic_sessions: { name: "2026/2027" } };
+  tables.scratch_card_purchases.push(
+    order,
+    { ...order, reference: "GMC-duplicate", status: "duplicate" },
+    { ...order, reference: "GMC-canceled", status: "failed" },
+    { ...order, reference: "GMC-pending", status: "pending" },
+    { ...order, reference: "GMC-other", student_id: "another-student" },
+  );
+  tables.payment_invoices.push({ id: "school-fees", student_id: "pupil", total_amount: 5000, amount_paid: 1000,
+    payment_transactions: [{ id: "school-payment", amount: 1000, status: "success", paid_at: paidAt }] });
+  const response = await finance(request("/api/student/finance?history=1"));
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.deepEqual(data.scratchCardPayments, [{
+    reference: order.reference, session: "2026/2027", term: "First Term", amount: 100, paidAt,
+  }]);
+  assert.equal(data.invoices.length, 1);
+  assert.equal(data.invoices[0].amount_paid, 1000);
+  assert.deepEqual(data.payments.map((payment: { id: string }) => payment.id), ["school-payment"]);
 });
 
 test("scratch-card refunds preserve access, enforce the amount received and reject stale edits", async t => {

@@ -109,19 +109,16 @@ const studentNavItems: NavItem[] = [
     category: "Fees & Financials",
     label: "Payment History",
     href: "/student/payment-history",
-    disabled: !PAYMENTS_ENABLED,
   },
   {
     category: "Fees & Financials",
     label: "Payment Receipts",
     href: "/student/receipts",
-    disabled: !PAYMENTS_ENABLED,
   },
   {
     category: "Fees & Financials",
     label: "Financial Report",
     href: "/student/financial-report",
-    disabled: !PAYMENTS_ENABLED,
   },
   {
     category: "Account",

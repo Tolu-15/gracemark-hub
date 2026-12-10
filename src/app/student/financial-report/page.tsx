@@ -2,15 +2,18 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { PAYMENTS_ENABLED } from "@/lib/features";
 import { useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { resolveStudentUserIdCandidates } from "@/lib/auth";
 import { formatCurrency, formatDate, getStudentHistory } from "@/lib/schoolFinance";
+import type { ScratchCardPaymentRecord } from "@/lib/financeServer";
+import ScratchCardPaymentRecords from "@/components/student/ScratchCardPaymentRecords";
 
 export default function StudentFinancialReportPage() {
   const router = useRouter();
-  const [student, setStudent] = useState<any>(null);
   const [invoices, setInvoices] = useState<any[]>([]);
+  const [scratchCardPayments, setScratchCardPayments] = useState<ScratchCardPaymentRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -32,9 +35,8 @@ export default function StudentFinancialReportPage() {
           .maybeSingle();
 
         if (std) {
-          setStudent(std);
-
-          const { invoices: invList } = await getStudentHistory(std.id);
+          const { invoices: invList, scratchCardPayments } = await getStudentHistory(std.id);
+          setScratchCardPayments(scratchCardPayments);
           setInvoices(invList || []);
         }
       } catch (err) {
@@ -56,14 +58,14 @@ export default function StudentFinancialReportPage() {
       <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between sticky top-0 z-20 shrink-0">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Student Financial Report</h1>
-          <p className="text-xs text-slate-500">Comprehensive summary of all fee billings, receipts, and account balance.</p>
+          <p className="text-xs text-slate-500">School fee invoices, balances, and scratch card payments.</p>
         </div>
-        <Link
+        {PAYMENTS_ENABLED && <Link
           href="/student/school-fees"
           className="px-4 py-2 bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-bold text-xs rounded-lg transition-colors shadow-sm"
         >
           Make Payment
-        </Link>
+        </Link>}
       </header>
 
       <div className="p-6 max-w-5xl mx-auto w-full space-y-6 flex-1">
@@ -74,7 +76,7 @@ export default function StudentFinancialReportPage() {
             <p className="text-2xl font-black text-slate-900 mt-1">{formatCurrency(totalInvoiced)}</p>
           </div>
           <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-            <span className="text-xs font-semibold text-emerald-600 uppercase tracking-wider">Total Amount Paid</span>
+            <span className="text-xs font-semibold text-emerald-600 uppercase tracking-wider">School Fees Paid</span>
             <p className="text-2xl font-black text-emerald-700 mt-1">{formatCurrency(totalPaid)}</p>
           </div>
           <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
@@ -82,6 +84,8 @@ export default function StudentFinancialReportPage() {
             <p className="text-2xl font-black text-rose-700 mt-1">{formatCurrency(totalBalance)}</p>
           </div>
         </div>
+
+        <ScratchCardPaymentRecords payments={scratchCardPayments} loading={loading} />
 
         {/* Invoices Breakdown Table */}
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">

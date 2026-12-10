@@ -5,6 +5,8 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { resolveStudentUserIdCandidates } from "@/lib/auth";
 import { formatCurrency, formatDate, getStudentHistory } from "@/lib/schoolFinance";
+import type { ScratchCardPaymentRecord } from "@/lib/financeServer";
+import ScratchCardPaymentRecords from "@/components/student/ScratchCardPaymentRecords";
 
 export default function StudentReceiptsPage() {
   const searchParams = useSearchParams();
@@ -12,6 +14,7 @@ export default function StudentReceiptsPage() {
   const router = useRouter();
 
   const [receipt, setReceipt] = useState<any>(null);
+  const [scratchCardPayments, setScratchCardPayments] = useState<ScratchCardPaymentRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -32,7 +35,8 @@ export default function StudentReceiptsPage() {
           .in("user_id", candidateIds)
           .maybeSingle();
 
-        const { payments } = std ? await getStudentHistory(std.id) : { payments: [] as any[] };
+        const { payments, scratchCardPayments } = std ? await getStudentHistory(std.id) : { payments: [], scratchCardPayments: null };
+        setScratchCardPayments(scratchCardPayments);
         const data = (paymentId ? payments.find((p: any) => p.id === paymentId) : payments[0]) || null;
 
         setReceipt(data);
@@ -55,11 +59,18 @@ export default function StudentReceiptsPage() {
     );
   }
 
+  const scratchRecords = (
+    <div className="print:hidden">
+      <ScratchCardPaymentRecords payments={scratchCardPayments} loading={false} />
+    </div>
+  );
+
   if (!receipt) {
     return (
-      <div className="flex-1 p-8 max-w-lg mx-auto text-center">
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-          <p className="text-sm text-slate-600">No verified payment receipt found.</p>
+      <div className="flex-1 p-6 max-w-5xl w-full mx-auto space-y-6">
+        {scratchRecords}
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 text-center">
+          <p className="text-sm text-slate-600">No verified school fee receipt found.</p>
           <button
             onClick={() => router.push("/student/payment-history")}
             className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold"
@@ -94,6 +105,8 @@ export default function StudentReceiptsPage() {
           </button>
         </div>
       </div>
+
+      {!paymentId && <div className="mx-auto w-full max-w-5xl px-6 pt-6 print:hidden">{scratchRecords}</div>}
 
       {/* Printable Receipt Card */}
       <div className="p-4 sm:p-8 max-w-2xl mx-auto w-full flex-1">

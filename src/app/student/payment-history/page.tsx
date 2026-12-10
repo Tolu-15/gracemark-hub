@@ -2,14 +2,18 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { PAYMENTS_ENABLED } from "@/lib/features";
 import { useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { resolveStudentUserIdCandidates } from "@/lib/auth";
 import { formatCurrency, formatDate, getStudentHistory } from "@/lib/schoolFinance";
+import type { ScratchCardPaymentRecord } from "@/lib/financeServer";
+import ScratchCardPaymentRecords from "@/components/student/ScratchCardPaymentRecords";
 
 export default function StudentPaymentHistoryPage() {
   const router = useRouter();
   const [payments, setPayments] = useState<any[]>([]);
+  const [scratchCardPayments, setScratchCardPayments] = useState<ScratchCardPaymentRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -31,9 +35,9 @@ export default function StudentPaymentHistoryPage() {
           .maybeSingle();
 
         if (std) {
-          const { payments: list } = await getStudentHistory(std.id);
-          const data = list;
-          setPayments(data || []);
+          const { payments: list, scratchCardPayments } = await getStudentHistory(std.id);
+          setPayments(list);
+          setScratchCardPayments(scratchCardPayments);
         }
       } catch (err) {
         console.error("Payment history error:", err);
@@ -50,21 +54,20 @@ export default function StudentPaymentHistoryPage() {
       <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between sticky top-0 z-20 shrink-0">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Payment History</h1>
-          <p className="text-xs text-slate-500">Record of all school fee transactions and payments made.</p>
+          <p className="text-xs text-slate-500">School fee and scratch card payment records.</p>
         </div>
-        <Link
+        {PAYMENTS_ENABLED && <Link
           href="/student/school-fees"
           className="px-4 py-2 bg-slate-900 text-white font-bold text-xs rounded-lg hover:bg-slate-800 transition-colors"
         >
           Pay Fees
-        </Link>
+        </Link>}
       </header>
 
-      <div className="p-6 max-w-5xl mx-auto w-full flex-1 space-y-4">
-        <Link href="/student/scratch-card-payment" className="inline-block text-sm font-semibold underline">
-          Terminal Result scratch card payments
-        </Link>
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="p-6 max-w-5xl mx-auto w-full flex-1 space-y-6">
+        <ScratchCardPaymentRecords payments={scratchCardPayments} loading={loading} />
+        <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <h2 className="px-6 py-4 text-sm font-bold text-slate-900">School Fee Payments</h2>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase">
@@ -134,7 +137,7 @@ export default function StudentPaymentHistoryPage() {
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );
