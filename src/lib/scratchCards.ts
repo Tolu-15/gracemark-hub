@@ -1,11 +1,11 @@
 import { createHash, randomInt } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ApiActor } from "@/lib/apiAuth";
+import { sendCustomEmail } from "@/lib/email";
 import { getCardSettings } from "@/lib/systemSettings";
 import {
   REF_PREFIX,
-  newReference,
-  verifyPaystackReference,
+  lookupPaystackReference,
   type PaystackTransaction,
 } from "@/lib/financeServer";
 
@@ -175,7 +175,24 @@ export async function createPurchase(
   service: SupabaseClient,
   p: { studentId: string; sessionId: string; termCode: string }
 ) {
-  const reference = newReference(REF_PREFIX.card);
+  const { data: latest, error: lookupError } = await service.from("scratch_card_purchases")
+    .select("reference, status")
+    .eq("student_id", p.studentId)
+    .eq("academic_session_id", p.sessionId)
+    .eq("term_code", p.termCode)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (lookupError) throw lookupError;
+  if (latest?.status === "pending") return null;
+  if (await getCardState(service, p.studentId, p.sessionId, p.termCode)) return null;
+
+  // Concurrent requests that read the same previous attempt cannot insert two orders.
+  const key = createHash("sha256")
+    .update(JSON.stringify([p.studentId, p.sessionId, p.termCode, latest?.reference]))
+    .digest("hex");
+  const reference = `${REF_PREFIX.card}-${key}`;
   const { price } = await getCardSettings(service);
   const { error } = await service.from("scratch_card_purchases").insert({
     reference,
@@ -185,6 +202,7 @@ export async function createPurchase(
     amount: price,
     status: "pending",
   });
+  if (error?.code === "23505") return null;
   if (error) throw error;
   return { reference, amount: price };
 }
@@ -243,47 +261,105 @@ export async function applyCardPayment(
     const { data: existing, error: lookupError } = await service.from("scratch_cards").select("id").eq("payment_reference", reference).maybeSingle();
     if (lookupError) throw lookupError;
     if (existing) {
-      await service.from("scratch_card_purchases").update({ status: "success", card_id: existing.id, updated_at: new Date().toISOString() }).eq("reference", reference).throwOnError();
+      await confirmCardPurchase(service, txn, purchase.student_id, existing.id);
       return { ok: true, status: "success" };
     }
     // Otherwise the open-card index fired: the student already holds a card for this term (for
     // example the school issued one while the payment was in flight). Money was taken, so flag it
     // for the admin to refund or credit instead of silently losing it.
     if (error.code === "23505" && error.message.includes("uq_scratch_card_open")) {
-      await service.from("scratch_card_purchases").update({ status: "duplicate", updated_at: new Date().toISOString() }).eq("reference", reference).throwOnError();
+      await confirmCardPurchase(service, txn, purchase.student_id, null);
       return { ok: true, status: "duplicate" };
     }
     throw error;
   }
 
-  await service
-    .from("scratch_card_purchases")
-    .update({ status: "success", card_id: card.id, updated_at: new Date().toISOString() })
-    .eq("reference", reference).throwOnError();
+  await confirmCardPurchase(service, txn, purchase.student_id, card.id);
   return { ok: true, status: "success" };
 }
 
-/** Re-checks the student's unfinished checkouts with Paystack so a payment never goes missing. */
+async function confirmCardPurchase(
+  service: SupabaseClient,
+  txn: PaystackTransaction,
+  studentId: string,
+  cardId: string | null,
+) {
+  const reference = txn.reference!;
+  const { data, error } = await service.from("scratch_card_purchases")
+    .update({
+      status: cardId ? "success" : "duplicate",
+      card_id: cardId,
+      updated_at: txn.paid_at || new Date().toISOString(),
+    })
+    .eq("reference", reference)
+    .in("status", ["pending", "failed"])
+    .select("term_code, academic_sessions(name)");
+  if (error) throw error;
+  const purchase = data?.[0];
+  if (!purchase) return;
+
+  try {
+    const { data: student, error: studentError } = await service.from("students")
+      .select("name, guardian_email").eq("id", studentId).maybeSingle();
+    if (studentError) throw studentError;
+    const email = student?.guardian_email?.trim() || txn.customer?.email?.trim();
+    if (!email) return;
+    const session = Array.isArray(purchase.academic_sessions) ? purchase.academic_sessions[0] : purchase.academic_sessions;
+    const amount = (Number(txn.amount) / 100).toLocaleString("en-NG", { style: "currency", currency: "NGN" });
+    await sendCustomEmail({
+      toEmail: email,
+      subject: "GraceMark Academy — Scratch card payment receipt",
+      message: [
+        "GraceMark Academy received your terminal result scratch card payment.",
+        `Student: ${student?.name || ""}`,
+        `Term: ${purchase.term_code?.replace(/^term(\d+)$/i, "Term $1")} · ${session?.name || ""}`,
+        `Amount paid: ${amount}`,
+        `Payment reference: ${reference}`,
+        ...(cardId ? [] : ["The student already had a card. Contact the school with this reference for a refund or credit."]),
+        `View or print the receipt: https://www.gracemarkportal.com.ng/student/scratch-card-payment?reference=${encodeURIComponent(reference)}`,
+      ].join("\n"),
+    });
+  } catch (err) {
+    console.warn("Scratch card receipt email failed:", reference, err instanceof Error ? err.message : "Unknown error");
+  }
+}
+
+/** Reconciles a known purchase without interpreting a gateway error as a cancellation. */
+export async function reconcileCardPurchase(service: SupabaseClient, reference: string, studentId?: string) {
+  try {
+    const txn = await lookupPaystackReference(reference);
+    if (txn?.status === "success" && (await applyCardPayment(service, txn, { studentId })).ok) return;
+    if (txn?.status && ["abandoned", "failed", "cancelled", "canceled"].includes(txn.status)) {
+      let order = service.from("scratch_card_purchases")
+        .update({ status: "failed", updated_at: new Date().toISOString() })
+        .eq("reference", reference)
+        .eq("status", "pending");
+      if (studentId) order = order.eq("student_id", studentId);
+      await order.throwOnError();
+    }
+  } catch (err) {
+    console.warn("Scratch card payment recovery failed:", reference, (err as Error)?.message);
+  }
+}
+
 export async function recoverPendingPurchases(service: SupabaseClient, studentId: string, sessionId: string, termCode: string) {
-  if (!process.env.PAYSTACK_SECRET_KEY?.trim()) return null;
-  const { data } = await service
-    .from("scratch_card_purchases")
+  const pending = () => service.from("scratch_card_purchases")
     .select("reference")
     .eq("student_id", studentId)
     .eq("academic_session_id", sessionId)
     .eq("term_code", termCode)
     .eq("status", "pending")
-    .order("created_at", { ascending: false })
-    .limit(3);
-  let pendingReference: string | null = null;
-  for (const row of data || []) {
-    try {
-      const txn = await verifyPaystackReference(row.reference);
-      if (txn && (await applyCardPayment(service, txn, { studentId })).ok) continue;
-    } catch (err) {
-      console.warn("Scratch card payment recovery failed:", row.reference, (err as Error)?.message);
-    }
-    pendingReference ??= row.reference;
+    .order("created_at", { ascending: false });
+
+  const { data, error } = await pending();
+  if (error) throw error;
+  if (!data?.length) return null;
+  if (!process.env.PAYSTACK_SECRET_KEY?.trim()) return data[0].reference;
+
+  for (let offset = 0; offset < data.length; offset += 10) {
+    await Promise.all(data.slice(offset, offset + 10).map(row => reconcileCardPurchase(service, row.reference, studentId)));
   }
-  return pendingReference;
+  const { data: remaining, error: refreshError } = await pending().limit(1);
+  if (refreshError) throw refreshError;
+  return remaining?.[0]?.reference ?? null;
 }

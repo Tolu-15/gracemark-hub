@@ -254,6 +254,8 @@ export interface PaystackTransaction {
   currency?: string;
   reference?: string;
   metadata?: Record<string, any> | null;
+  paid_at?: string | null;
+  customer?: { email?: string };
 }
 
 /** Public key from env, else the active Paystack row in payment_gateway_configs. */
@@ -265,8 +267,8 @@ export async function getPaystackPublicKey(service: SupabaseClient | null): Prom
   return (data as any)?.public_key || "";
 }
 
-/** Asks Paystack (never the browser) whether a reference was really paid. Returns null if it was not. */
-export async function verifyPaystackReference(reference: string): Promise<PaystackTransaction | null> {
+/** Looks up the gateway status, including attempts that ended without a charge. */
+export async function lookupPaystackReference(reference: string): Promise<PaystackTransaction | null> {
   const secretKey = process.env.PAYSTACK_SECRET_KEY?.trim();
   if (!secretKey) throw new Error("Payment verification is not configured.");
 
@@ -277,10 +279,16 @@ export async function verifyPaystackReference(reference: string): Promise<Paysta
   });
   const json = (await res.json().catch(() => null)) as { status?: boolean; data?: PaystackTransaction } | null;
   const txn = json?.data;
-  if (!res.ok || !json?.status || !txn || txn.status !== "success" || txn.currency !== "NGN" || txn.reference !== reference) {
+  if (!res.ok || !json?.status || !txn || txn.reference !== reference) {
     return null;
   }
   return txn;
+}
+
+/** Returns only confirmed NGN payments for callers that apply a charge. */
+export async function verifyPaystackReference(reference: string): Promise<PaystackTransaction | null> {
+  const txn = await lookupPaystackReference(reference);
+  return txn?.status === "success" && txn.currency === "NGN" ? txn : null;
 }
 
 const meta = (txn: PaystackTransaction, key: string) => {

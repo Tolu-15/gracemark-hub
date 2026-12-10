@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { session?: string; term?: string; previousReference?: string };
+  let body: { session?: string; term?: string };
   try {
     body = await req.json();
   } catch {
@@ -52,26 +52,37 @@ export async function POST(req: NextRequest) {
     if (existing && (existing.status === "active" || existing.status === "issued")) {
       return NextResponse.json({ ok: false, hasCard: true, error: "You already have a scratch card for this term." }, { status: 409 });
     }
-    if (pendingReference && body.previousReference !== pendingReference) {
-      return NextResponse.json({ ok: false, pendingReference, error: "Check your previous payment before starting another checkout." }, { status: 409 });
+    if (pendingReference) {
+      return NextResponse.json({ ok: false, pendingReference, error: "Checking your payment status. Try again shortly." }, { status: 409 });
     }
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json({ ok: false, error: "A valid email is required for Paystack. Please contact the school to update your account email." }, { status: 422 });
     }
-    const { reference, amount } = await createPurchase(service, { studentId: student.id, sessionId: enrollment.sessionId, termCode: term });
+    const purchase = await createPurchase(service, { studentId: student.id, sessionId: enrollment.sessionId, termCode: term });
+    if (!purchase) {
+      return NextResponse.json({ ok: false, error: "A checkout was started in another request. Refresh to check its status." }, { status: 409 });
+    }
+    const { reference, amount } = purchase;
+    const returnUrl = new URL("/student/scratch-card-payment", req.url);
+    const cancelUrl = new URL(returnUrl);
+    cancelUrl.searchParams.set("reference", reference);
     const response = await fetch("https://api.paystack.co/transaction/initialize", {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY?.trim()}`, "Content-Type": "application/json" },
       body: JSON.stringify({ email, amount: Math.round(amount * 100), currency: "NGN", reference,
-        callback_url: new URL("/student/scratch-card-payment", req.url).toString(),
-        metadata: { purpose: "scratch_card", student_id: student.id, session, term } }),
+        callback_url: returnUrl.toString(),
+        metadata: { purpose: "scratch_card", student_id: student.id, session, term, cancel_action: cancelUrl.toString() } }),
       cache: "no-store",
       signal: AbortSignal.timeout(20000),
     });
     const checkout = await response.json().catch(() => null);
     if (!response.ok || !checkout?.status || !checkout.data?.authorization_url) {
       console.error("Scratch card Paystack initialization failed:", checkout?.message || response.status);
+      if (response.status >= 400 && response.status < 500 && checkout?.status === false) {
+        await service.from("scratch_card_purchases").update({ status: "failed", updated_at: new Date().toISOString() })
+          .eq("reference", reference).eq("status", "pending").throwOnError();
+      }
       return NextResponse.json({ ok: false, error: "Paystack could not start checkout. Please try again or contact the school." }, { status: 502 });
     }
     const checkoutUrl = new URL(checkout.data.authorization_url);

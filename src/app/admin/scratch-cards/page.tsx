@@ -447,7 +447,7 @@ export default function AdminScratchCardsPage() {
                       <td className="px-2 py-2.5">
                         <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${STATUS_STYLE[c.status]}`}>{c.status}</span>
                       </td>
-                      <td className="px-2 py-2.5 text-right tabular-nums">{naira(c.amountPaid)}<div>{c.paymentStatus}</div>
+                      <td className="px-2 py-2.5 text-right tabular-nums">{naira(c.amountPaid)}<div>{c.paymentStatus === "failed" ? "Closed unpaid" : c.paymentStatus}</div>
                         {c.amountPaid === 0 && c.amount > 0 && <div>Order {naira(c.amount)}</div>}
                         {c.refunded > 0 && <div>Refunded {naira(c.refunded)}</div>}</td>
                       <td className="px-4 py-2.5 text-right">
