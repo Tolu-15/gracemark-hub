@@ -6,6 +6,7 @@ import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useState, useEffect, useCallback } from "react";
 import { supabase, getAuthHeaders } from "@/lib/supabase/client";
 import { enqueue, flushQueue, getQueue, isNetworkFailure, type QueuedRequest } from "@/lib/offlineQueue";
+import AttendanceOverview from "@/components/shared/AttendanceOverview";
 import OfflineQueueBanner from "@/components/shared/OfflineQueueBanner";
 import { useOfflineQueue } from "@/components/shared/useOfflineQueue";
 import { changedDailyMarks, changedManualTotals, type AttendanceMark, type DailyMarks, type ManualTotals } from "./draft";
@@ -656,6 +657,10 @@ export default function TeacherAttendancePage() {
             </p>
           )}
         </div>
+      )}
+
+      {selectedClass && (
+        <AttendanceOverview classId={selectedClass} session={currentSession} term={currentTerm} refresh={saveStatus} />
       )}
 
       {/* Main Table */}

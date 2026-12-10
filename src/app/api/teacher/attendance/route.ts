@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { canManageClass, requireApiActor, ApiActor } from "@/lib/apiAuth";
 import { loadDailyAttendance } from "@/lib/dailyAttendance";
+import { buildAttendanceOverview, isAttendanceMonth } from "@/lib/attendanceOverview";
 import { isAttendanceWeekday } from "@/lib/attendanceDate";
 import { resolveAttendanceTotals } from "@/lib/attendanceTotals";
 import { isTermCode } from "@/lib/serverContext";
@@ -51,7 +52,7 @@ async function resolveSession(service: Service, name?: string | null) {
  * created on the fly; a student with an existing but non-active row (withdrawn,
  * transferred) is left alone and excluded, same as before.
  */
-async function loadEnrollments(service: Service, classId: string, sessionId: string, current: boolean) {
+async function loadEnrollments(service: Service, classId: string, sessionId: string, current: boolean, readOnly = false) {
   if (!current) {
     const { data, error } = await service.from("student_enrollments")
       .select("id, student_id, students(name, full_name, admission_no)")
@@ -82,7 +83,7 @@ async function loadEnrollments(service: Service, classId: string, sessionId: str
 
   let byStudent = await readEnrollments();
   const toCreate = classStudents.filter((student) => !byStudent.has(student.id));
-  if (toCreate.length) {
+  if (!readOnly && toCreate.length) {
     const { error } = await service.from("student_enrollments").upsert(
       toCreate.map((student) => ({
         student_id: student.id,
@@ -97,11 +98,11 @@ async function loadEnrollments(service: Service, classId: string, sessionId: str
   }
 
   return classStudents
-    .filter((s: any) => byStudent.get(s.id)?.status === "active")
+    .filter((s: any) => byStudent.get(s.id)?.status === "active" || (readOnly && !byStudent.has(s.id)))
     .map((s: any) => {
-      const e = byStudent.get(s.id)!;
+      const e = byStudent.get(s.id);
       return {
-        enrollmentId: e.id,
+        enrollmentId: e?.id ?? "",
         studentId: s.id as string,
         name: (s.full_name || s.name || "") as string,
         admissionNo: (s.admission_no || "") as string,
@@ -119,6 +120,10 @@ export async function GET(req: NextRequest) {
   const classId = searchParams.get("class_id");
   const term = searchParams.get("term") || "term1";
   const date = searchParams.get("date");
+  const month = searchParams.get("overview_month");
+  if (month !== null && !isAttendanceMonth(month)) {
+    return NextResponse.json({ error: "Select a valid month." }, { status: 400 });
+  }
 
   if (!classId) {
     return NextResponse.json({ error: "class_id is required." }, { status: 400 });
@@ -131,6 +136,7 @@ export async function GET(req: NextRequest) {
   try {
     const session = await resolveSession(service, searchParams.get("session"));
     if (!session) {
+      if (month) return NextResponse.json({ error: "Academic session not found." }, { status: 404 });
       return NextResponse.json({ ok: true, students: [], managedDays: null, totalSessionsRecorded: 0, datesCount: 0 });
     }
 
@@ -138,10 +144,19 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Class teacher access required." }, { status: 403 });
     }
     const { data: termConfig, error: termError } = await service.from("academic_terms")
-      .select("school_days,school_days_managed").eq("academic_session_id", session.id).eq("term_code", term).maybeSingle();
+      .select("school_days,school_days_managed,start_date,end_date").eq("academic_session_id", session.id).eq("term_code", term).maybeSingle();
     if (termError) throw termError;
     const managedDays = termConfig?.school_days_managed ? Number(termConfig.school_days) : null;
-    const roster = await loadEnrollments(service, classId, session.id, session.is_current);
+    const roster = await loadEnrollments(service, classId, session.id, session.is_current, Boolean(month));
+    if (month) {
+      const students = roster.map(({ studentId, name, admissionNo }) => ({ studentId, name, admissionNo }));
+      const ids = roster.map((student) => student.enrollmentId).filter(Boolean);
+      const { overviewMarks } = await loadDailyAttendance(service, ids, term, null, month);
+      return NextResponse.json({
+        students,
+        ...buildAttendanceOverview(month, termConfig?.start_date, termConfig?.end_date, roster, overviewMarks),
+      }, { headers: { "Cache-Control": "private, no-store" } });
+    }
     if (!roster.length) {
       return NextResponse.json({ ok: true, students: [], managedDays, totalSessionsRecorded: 0, datesCount: 0 });
     }
