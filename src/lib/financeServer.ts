@@ -268,7 +268,9 @@ export async function getPaystackPublicKey(service: SupabaseClient | null): Prom
 }
 
 /** Looks up the gateway status, including attempts that ended without a charge. */
-export async function lookupPaystackReference(reference: string): Promise<PaystackTransaction | null> {
+export async function inspectPaystackReference(reference: string): Promise<
+  { kind: "transaction"; txn: PaystackTransaction } | { kind: "missing" | "unavailable" }
+> {
   const secretKey = process.env.PAYSTACK_SECRET_KEY?.trim();
   if (!secretKey) throw new Error("Payment verification is not configured.");
 
@@ -277,12 +279,26 @@ export async function lookupPaystackReference(reference: string): Promise<Paysta
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
   });
-  const json = (await res.json().catch(() => null)) as { status?: boolean; data?: PaystackTransaction } | null;
+  const json = (await res.json().catch(() => null)) as {
+    status?: boolean;
+    data?: PaystackTransaction;
+    code?: string;
+    message?: string;
+  } | null;
+  const missing = (res.status === 400 || res.status === 404) && json?.status === false &&
+    (json.code === "transaction_not_found" ||
+      (typeof json.message === "string" && /^transaction reference not found\.?$/i.test(json.message.trim())));
+  if (missing) return { kind: "missing" };
   const txn = json?.data;
   if (!res.ok || !json?.status || !txn || txn.reference !== reference) {
-    return null;
+    return { kind: "unavailable" };
   }
-  return txn;
+  return { kind: "transaction", txn };
+}
+
+export async function lookupPaystackReference(reference: string): Promise<PaystackTransaction | null> {
+  const result = await inspectPaystackReference(reference);
+  return result.kind === "transaction" ? result.txn : null;
 }
 
 /** Returns only confirmed NGN payments for callers that apply a charge. */

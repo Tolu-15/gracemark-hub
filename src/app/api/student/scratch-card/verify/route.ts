@@ -52,16 +52,17 @@ export async function POST(req: NextRequest) {
     const previous = await getPurchase();
     if (!previous) return NextResponse.json({ ok: false, error: "No scratch card order matches this reference." }, { status: 404 });
 
-    if (previous.status === "pending" && process.env.PAYSTACK_SECRET_KEY?.trim()) {
+    let order = previous;
+    if ((previous.status === "pending" || previous.status === "failed") && process.env.PAYSTACK_SECRET_KEY?.trim()) {
       await reconcileCardPurchase(service, reference, student.id);
+      order = (await getPurchase()) ?? previous;
     }
-    const order = previous.status === "pending" ? await getPurchase() : previous;
-    if (!order || order.status === "pending") {
+    if (order.status === "pending") {
       return NextResponse.json({ ok: false, error: "We couldn’t confirm this checkout yet. Check again shortly. If you canceled it and still see this message, ask the school to check the payment reference." }, { status: 422 });
     }
     if (order.status === "failed") return NextResponse.json({ ok: true, status: "closed" });
 
-    if (previous.status === "pending") {
+    if (previous.status === "pending" || previous.status === "failed") {
       await logAudit(actor, {
         action: order.status === "duplicate" ? "scratch_card.duplicate_payment" : "scratch_card.purchase",
         entityType: "scratch_card_purchase",

@@ -5,7 +5,7 @@ import { sendCustomEmail } from "@/lib/email";
 import { getCardSettings } from "@/lib/systemSettings";
 import {
   REF_PREFIX,
-  lookupPaystackReference,
+  inspectPaystackReference,
   type PaystackTransaction,
 } from "@/lib/financeServer";
 
@@ -330,13 +330,19 @@ export function isUnpaidCheckoutStatus(status?: string) {
   return ["abandoned", "failed", "cancelled", "canceled"].includes(status?.trim().toLowerCase() || "");
 }
 
-export async function closeUnpaidCardPurchase(service: SupabaseClient, reference: string, studentId?: string) {
+export async function closeUnpaidCardPurchase(
+  service: SupabaseClient,
+  reference: string,
+  studentId?: string,
+  createdBefore?: string,
+) {
   let order = service.from("scratch_card_purchases")
     .update({ status: "failed", updated_at: new Date().toISOString() })
     .eq("reference", reference)
     .eq("status", "pending")
     .is("card_id", null);
   if (studentId) order = order.eq("student_id", studentId);
+  if (createdBefore) order = order.lt("created_at", createdBefore);
   const { data, error } = await order.select("id").maybeSingle();
   if (error) throw error;
   return data?.id ?? null;
@@ -345,11 +351,18 @@ export async function closeUnpaidCardPurchase(service: SupabaseClient, reference
 /** Reconciles a known purchase without interpreting a gateway error as a cancellation. */
 export async function reconcileCardPurchase(service: SupabaseClient, reference: string, studentId?: string) {
   try {
-    const txn = await lookupPaystackReference(reference);
-    if (txn?.status === "success") {
-      await applyCardPayment(service, txn, { studentId });
-    } else if (isUnpaidCheckoutStatus(txn?.status)) {
-      await closeUnpaidCardPurchase(service, reference, studentId);
+    // Compute the cutoff before verifying so a slow lookup cannot expire a new attempt.
+    const initializationCutoff = new Date(Date.now() - 120_000).toISOString();
+    const result = await inspectPaystackReference(reference);
+    if (result.kind === "missing") {
+      // Leave time for the initial gateway request to finish before accepting a missing reference.
+      await closeUnpaidCardPurchase(service, reference, studentId, initializationCutoff);
+    } else if (result.kind === "transaction") {
+      if (result.txn.status === "success") {
+        await applyCardPayment(service, result.txn, { studentId });
+      } else if (isUnpaidCheckoutStatus(result.txn.status)) {
+        await closeUnpaidCardPurchase(service, reference, studentId);
+      }
     }
   } catch (err) {
     console.warn("Scratch card payment recovery failed:", reference, (err as Error)?.message);
