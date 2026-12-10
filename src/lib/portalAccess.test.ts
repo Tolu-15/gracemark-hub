@@ -564,6 +564,51 @@ test("students see their scratch-card receipt but only admins see duplicate paym
   assert.equal(rows[0].source, "card");
 });
 
+test("an owned scratch-card receipt uses Paystack's exact fee and keeps the receipt if the fee is unavailable", async t => {
+  const { POST: verify } = await import("../app/api/student/scratch-card/verify/route");
+  const { tables } = fixture(t, "student");
+  const reference = "GMC-fee";
+  tables.scratch_card_purchases.push({
+    amount: 100, student_id: "pupil", reference, status: "success",
+    term_code: "term1", updated_at: "2026-12-10T00:00:00Z",
+  });
+  const oldKey = process.env.PAYSTACK_SECRET_KEY;
+  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = oldKey;
+  });
+
+  let fees: number | null = 150;
+  let paid = 10000;
+  const fetchPayment = t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "https://api.paystack.co/transaction/verify/" + reference);
+    return Response.json({ status: true, data: { reference, status: "success", currency: "NGN", amount: paid, fees } });
+  });
+  assert.equal((await verify(request("/", {}))).status, 200);
+  assert.equal((await verify(request("/", { reference: "GMC-not-owned" }))).status, 404);
+  assert.equal(fetchPayment.mock.callCount(), 0);
+
+  const openReceipt = async () => {
+    const response = await verify(request("/", { reference }));
+    assert.equal(response.status, 200);
+    const { receipt } = await response.json();
+    assert.equal(receipt.amount, 100);
+    return receipt.feeBreakdown;
+  };
+
+  assert.deepEqual(await openReceipt(), { fee: 1.5, net: 98.5 });
+  fees = 0;
+  assert.deepEqual(await openReceipt(), { fee: 0, net: 100 });
+  fees = null;
+  assert.equal(await openReceipt(), null);
+  fees = 10001;
+  assert.equal(await openReceipt(), null);
+  fees = 150;
+  paid = 9000;
+  assert.equal(await openReceipt(), null);
+});
+
 test("scratch-card refunds preserve access, enforce the amount received and reject stale edits", async t => {
   const { tables } = fixture(t, "admin");
   const { PATCH } = await import("../app/api/admin/scratch-cards/route");

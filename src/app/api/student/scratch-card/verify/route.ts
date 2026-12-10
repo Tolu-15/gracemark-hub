@@ -1,11 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiActor } from "@/lib/apiAuth";
 import { logAudit } from "@/lib/audit";
-import { findStudentForActor } from "@/lib/financeServer";
+import { findStudentForActor, verifyPaystackReference } from "@/lib/financeServer";
 import { reconcileCardPurchase } from "@/lib/scratchCards";
 
 const nameOf = (relation: { name: string } | { name: string }[] | null) =>
   (Array.isArray(relation) ? relation[0] : relation)?.name ?? "";
+
+async function getFeeBreakdown(reference: string, amount: number) {
+  if (!process.env.PAYSTACK_SECRET_KEY?.trim()) return null;
+  const chargedKobo = Math.round(amount * 100);
+  const txn = await verifyPaystackReference(reference).catch(() => null);
+  if (txn?.amount !== chargedKobo || typeof txn.fees !== "number" ||
+      !Number.isSafeInteger(txn.fees) || txn.fees < 0 || txn.fees > chargedKobo) return null;
+
+  return { fee: txn.fees / 100, net: (chargedKobo - txn.fees) / 100 };
+}
 
 /** Returns the signed-in student's confirmed receipts or checks a single checkout. */
 export async function POST(req: NextRequest) {
@@ -78,11 +88,11 @@ export async function POST(req: NextRequest) {
         metadata: { student_id: student.id, reference },
       });
     }
-    return NextResponse.json({
-      ok: true,
-      status: "received",
-      ...(order.status === "success" && { receipt: receipt(order) }),
-    });
+    if (order.status !== "success") return NextResponse.json({ ok: true, status: "received" });
+
+    const details = receipt(order);
+    const feeBreakdown = await getFeeBreakdown(details.reference, details.amount);
+    return NextResponse.json({ ok: true, status: "received", receipt: { ...details, feeBreakdown } });
   } catch (err) {
     console.error("Scratch card verification error:", err);
     return NextResponse.json({ ok: false, error: "Could not load your payment details. Please try again." }, { status: 500 });
