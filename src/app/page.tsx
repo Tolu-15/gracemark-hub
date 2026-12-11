@@ -1,5 +1,7 @@
 "use client";
 
+import { ADMISSIONS_OPEN } from "@/lib/features";
+
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -355,15 +357,19 @@ export default function LoginPage() {
             className="mt-6 pt-5 text-center text-xs flex flex-col sm:flex-row items-center justify-center gap-2"
             style={{ borderTop: "1px solid #e2e8f0", color: "#64748b" }}
           >
-            <span>Prospective student?</span>
-            <a
-              href="/admission-form"
-              className="font-semibold underline underline-offset-2"
-              style={{ color: "#c9a84c" }}
-            >
-              Apply for Admission
-            </a>
-            <span className="hidden sm:inline">|</span>
+            {ADMISSIONS_OPEN && (
+              <>
+                <span>Prospective student?</span>
+                <a
+                  href="/admission-form"
+                  className="font-semibold underline underline-offset-2"
+                  style={{ color: "#c9a84c" }}
+                >
+                  Apply for Admission
+                </a>
+                <span className="hidden sm:inline">|</span>
+              </>
+            )}
             <Link href="/feedback" className="font-semibold underline underline-offset-2" style={{ color: "#171717" }}>
               Feedback
             </Link>

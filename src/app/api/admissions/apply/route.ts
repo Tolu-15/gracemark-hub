@@ -1,4 +1,4 @@
-import { PAYMENTS_ENABLED } from "@/lib/features";
+import { ADMISSIONS_OPEN } from "@/lib/features";
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase/server";
@@ -19,7 +19,7 @@ const text = (v: unknown, max: number) => String(v ?? "").trim().slice(0, max);
  * only after the server confirms the payment with Paystack. No account or password is involved.
  */
 export async function POST(req: NextRequest) {
-  if (!PAYMENTS_ENABLED) return NextResponse.json({ error: "Admissions are coming soon." }, { status: 503 });
+  if (!ADMISSIONS_OPEN) return NextResponse.json({ error: "Applications are currently closed." }, { status: 503 });
   const service = getServiceClient();
   if (!service) return NextResponse.json({ error: "Applications are temporarily unavailable." }, { status: 503 });
 
