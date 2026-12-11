@@ -16,6 +16,11 @@ const FADE_MS = 400;
 /** A guard nested inside another (already verified) guard renders straight through. */
 const GuardContext = createContext(false);
 
+const StudentLockContext = createContext(false);
+export function useStudentLock() {
+  return useContext(StudentLockContext);
+}
+
 interface AuthGuardProps {
   requiredRole?: UserRole;
   allowedRoles?: UserRole[] | string[];
@@ -108,7 +113,7 @@ function GuardRoot({ requiredRole, allowedRoles, children }: AuthGuardProps) {
               Maintenance mode is ON: other users see the &ldquo;under construction&rdquo; page. Only you can see the app. Turn it off in Dev Tools → App Settings.
             </div>
           )}
-          {children}
+          <StudentLockContext.Provider value={authData?.isLocked === true}>{children}</StudentLockContext.Provider>
         </GuardContext.Provider>
       )}
       {!loaderGone && <TdevLoader leaving={ready} />}
