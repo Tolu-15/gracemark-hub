@@ -2,7 +2,9 @@
 
 import React from "react";
 import { usePathname } from "next/navigation";
-import AuthGuard from "@/components/shared/AuthGuard";
+import Link from "next/link";
+import { isAllowedFinancialPath } from "@/lib/guard";
+import AuthGuard, { useStudentLock } from "@/components/shared/AuthGuard";
 import PortalLayout, { NavItem } from "@/components/shared/PortalLayout";
 import { PAYMENTS_ENABLED } from "@/lib/features";
 import { useAnnouncementBadge, badgeText } from "@/components/announcements/useAnnouncementBadge";
@@ -128,20 +130,33 @@ const studentNavItems: NavItem[] = [
 ];
 
 export default function StudentLayout({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
-  const unread = useAnnouncementBadge();
-  const navItems = studentNavItems.map((i) => (i.href === "/student/announcements" ? { ...i, badge: badgeText(unread) } : i));
-  // A locked student gets the standalone lock screen: no sidebar, no dashboard shell.
-  const standalone = pathname?.startsWith("/student/locked");
   return (
     <AuthGuard requiredRole="student">
-      {standalone ? (
-        children
-      ) : (
-        <PortalLayout role="student" navItems={navItems}>
-          {children}
-        </PortalLayout>
-      )}
+      <StudentShell>{children}</StudentShell>
     </AuthGuard>
   );
+}
+
+function StudentShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const locked = useStudentLock();
+  if (pathname === "/student/locked") return <>{children}</>;
+  if (locked) {
+    if (!isAllowedFinancialPath(pathname || "")) return null;
+    return (
+      <div className="min-h-screen bg-slate-50">
+        <nav aria-label="Student finance" className="print:hidden bg-white border-b border-slate-200 px-5 py-4">
+          <Link href="/student/locked" className="font-semibold text-sm text-indigo-700 hover:underline">← Finance overview</Link>
+        </nav>
+        {children}
+      </div>
+    );
+  }
+  return <StudentPortal>{children}</StudentPortal>;
+}
+
+function StudentPortal({ children }: { children: React.ReactNode }) {
+  const unread = useAnnouncementBadge();
+  const navItems = studentNavItems.map((i) => (i.href === "/student/announcements" ? { ...i, badge: badgeText(unread) } : i));
+  return <PortalLayout role="student" navItems={navItems}>{children}</PortalLayout>;
 }
