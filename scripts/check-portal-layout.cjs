@@ -78,7 +78,12 @@ async function main() {
         }
         if (url.pathname === "/api/student/scratch-card/verify") {
           assert.equal(route.request().postDataJSON().reference, "FIXTURE-REF");
-          return ++verified === 1 ? json({ ok: false, error: "Payment is pending" }) : json({ ok: true, status: "success" });
+          return ++verified === 1 ? json({ ok: false, error: "Payment is pending" }) : json({
+            ok: true, status: "received", receipt: {
+              student: student.name, reference: "FIXTURE-REF", amount: 1000,
+              session: "Fixture", term: "First Term", paidAt: "2026-01-01T12:00:00Z",
+            },
+          });
         }
         if (url.pathname === "/api/student/report") return json({ ok: true, student, session: "Fixture", term: "term1",
           sessions: ["Fixture"], reports: { PR1: pr, PR2: null, PR3: null, TR: null }, availableTerms: { term1: ["PR1"] }, tr: { published: true, card, price: 1000 } });
@@ -120,7 +125,7 @@ async function main() {
           await page.locator("#scratch-pin").fill("abcd-efgh-jkmn");
           await page.getByRole("button", { name: "Activate", exact: true }).click();
           await page.getByRole("button", { name: "View terminal result" }).waitFor();
-          await page.getByRole("button", { name: /PR 1/ }).click();
+          await page.getByRole("tab", { name: /PR 1/ }).click();
           await page.getByText("Fixture Student", { exact: false }).first().waitFor({ timeout: 5000 });
           await page.emulateMedia({ media: "print" });
           assert.ok((await page.pdf({ format: "A4" })).length > 1000);
