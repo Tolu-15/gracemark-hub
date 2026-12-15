@@ -57,6 +57,19 @@ async function main() {
         }
         if (url.pathname === "/auth/v1/user") return json(user);
         if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/api/auth/check-device") return json({ trusted: role === "admin" });
+        if (url.pathname === "/api/admin/finance/books" && role === "admin") {
+          const issued = "2026-01-01T12:00:00Z";
+          return json({
+            students: [{ id: student.id, name: student.name, admission: student.admissionNo }],
+            bills: [{ id: "bill", student_id: student.id, invoice_number: "INV-1", issued_at: issued, status: "paid",
+              total_amount: 200, amount_paid: 200, discount_amount: 0, term: "term1", session: "2025/2026", class: student.className }],
+            payments: [100, 100, 50].map((amount, i) => ({ id: String(i), invoice_id: "bill", paid_at: issued,
+              payment_reference: "GMF-SCHOOL-" + "fixture-".repeat(6) + i, receipt_number: "REC-" + i,
+              gateway: "paystack", status: "success", amount, excess: i === 2 ? 50 : 0 })),
+            adjustments: [], refunds: [], legacy: [], checkouts: [],
+          });
+        }
         if (url.pathname === "/api/auth/sync-profile") return json({ ok: true, profile: { id: uid, auth_id: uid, role, status: "active" } });
         if (url.pathname === "/api/student/scratch-card/redeem") {
           if (route.request().postDataJSON().pin !== "ABCD-EFGH-JKMN") return json({ ok: false, error: "Wrong PIN" });
