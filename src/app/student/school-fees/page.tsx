@@ -7,6 +7,29 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { resolveStudentUserIdCandidates } from "@/lib/auth";
 import { getStudentCurrentInvoice, formatCurrency, getPaystackPublicKey } from "@/lib/schoolFinance";
 
+// Paystack's cross-origin checkout needs explicit clipboard-write delegation.
+// Only grant it to official checkout origins, never to unrelated frames.
+function allowPaystackClipboard() {
+  const origins = ["https://standard.paystack.co", "https://checkout.paystack.com"];
+  for (const frame of document.querySelectorAll<HTMLIFrameElement>("iframe[src]")) {
+    let origin: string;
+    try {
+      origin = new URL(frame.src, window.location.href).origin;
+    } catch {
+      continue;
+    }
+    if (!origins.includes(origin)) continue;
+    const directives = (frame.getAttribute("allow") || "")
+      .split(";")
+      .map((directive) => directive.trim())
+      .filter(Boolean)
+      .filter((directive) => directive.split(/\s+/)[0] !== "clipboard-write");
+    directives.push(`clipboard-write ${origins.join(" ")}`);
+    const allow = directives.join("; ");
+    if (frame.getAttribute("allow") !== allow) frame.setAttribute("allow", allow);
+  }
+}
+
 export default function StudentSchoolFeesPage() {
   const router = useRouter();
   const [student, setStudent] = useState<any>(null);
@@ -16,6 +39,19 @@ export default function StudentSchoolFeesPage() {
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
   const [paymentMsg, setPaymentMsg] = useState("");
+
+  useEffect(() => {
+    // InlineJS creates its iframe dynamically, including on repeat checkout attempts.
+    const observer = new MutationObserver(allowPaystackClipboard);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src"],
+    });
+    allowPaystackClipboard();
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     async function init() {
@@ -136,7 +172,9 @@ export default function StudentSchoolFeesPage() {
         },
       });
 
+      allowPaystackClipboard();
       handler.openIframe();
+      allowPaystackClipboard();
     } catch (err: any) {
       console.error("Payment setup error:", err);
       alert(err.message || "Failed to launch Paystack.");
