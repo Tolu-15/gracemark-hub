@@ -60,7 +60,7 @@ async function studentBills(service: SupabaseClient, studentId: string) {
 }
 
 /**
- * Finds (or creates) the student's invoice for the current term and returns everything the
+ * Reads the student's already-issued invoice for the current term and returns everything the
  * fee pages need. Shapes are kept close to what the pages already read.
  */
 export async function buildStudentFinance(service: SupabaseClient, studentId: string) {
@@ -105,62 +105,29 @@ export async function buildStudentFinance(service: SupabaseClient, studentId: st
       .limit(1).maybeSingle();
     fee = data;
   }
-  let expectedFee = Number(fee?.total_amount || 0);
-
-  // Invoice for that schedule; create it on first look.
+  // Invoice issuance and schedule adjustments now happen transactionally in the database.
+  // Reading a student account must never generate or modify financial records.
   let invoice: any = null;
   if (enrollment && fee) {
-    const { data } = await service
+    const { data, error } = await service
       .from("payment_invoices").select("*").eq("enrollment_id", enrollment.id).eq("fee_structure_id", fee.id).limit(1).maybeSingle();
+    if (error) throw error;
     invoice = data;
-    expectedFee = Math.max(0, kobo(expectedFee) - kobo(invoice?.discount_amount || 0)) / 100;
-    // Do not turn settled credits into excess through a later schedule edit.
-    if (invoice && kobo(expectedFee) < kobo(invoice.amount_paid)) expectedFee = Number(invoice.total_amount);
-
-    if (!invoice && expectedFee > 0) {
-      const { data: created, error } = await service
-        .from("payment_invoices")
-        .insert({
-          invoice_number: `INV-${session.replace(/\//g, "")}-${termCode.toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`,
-          enrollment_id: enrollment.id,
-          student_id: studentId,
-          fee_structure_id: fee.id,
-          total_amount: expectedFee,
-          due_date: fee.due_date || null,
-        })
-        .select().maybeSingle();
-      if (created) invoice = created;
-      else if (error) {
-        // Lost a race with a concurrent request creating the same invoice.
-        const { data: again } = await service
-          .from("payment_invoices").select("*").eq("enrollment_id", enrollment.id).eq("fee_structure_id", fee.id).limit(1).maybeSingle();
-        if (!again) throw error;
-        invoice = again;
-      }
-    }
-
-    // Keep the active invoice consistent when admins edit items or the deadline.
-    if (invoice && invoice.status !== "cancelled" &&
-        (Number(invoice.total_amount) !== expectedFee || (invoice.due_date || null) !== (fee.due_date || null))) {
-      let sync = service
-        .from("payment_invoices").update({
-          total_amount: expectedFee, due_date: fee.due_date || null,
-          status: calculatePaymentStatus(expectedFee, Number(invoice.amount_paid || 0), fee.due_date),
-        }).eq("id", invoice.id).eq("amount_paid", invoice.amount_paid);
-      // An approval may arrive between the read and this update. Never overwrite
-      // its net charge using a reduction read before that approval.
-      if (invoice.discount_amount !== undefined) sync = sync.eq("discount_amount", invoice.discount_amount);
-      const { data: bumped, error } = await sync.select().maybeSingle();
-      if (error) throw error;
-      if (!bumped) throw new Error("The invoice changed. Refresh the account and try again.");
-      if (bumped) invoice = bumped;
-    }
   }
 
   // Use the trigger-maintained successful totals, including earlier enrollments.
   const summary = feeBalance(await studentBills(service, studentId), session, termCode);
   const { current, open, ...totals } = summary;
   const target = current.find(b => b.row.id === invoice?.id) || current[0] || open.at(-1);
+  // A class transfer may retain an already-issued bill for the original schedule.
+  // Display that schedule rather than showing unrelated items from the new class.
+  const currentBill = current.find(b => b.row.id === invoice?.id) || current[0];
+  const billedFeeId = (currentBill?.row as (FeeInvoice & { fee_structure_id?: string }) | undefined)?.fee_structure_id;
+  if (billedFeeId && billedFeeId !== fee?.id) {
+    const { data, error } = await service.from("fee_structures").select("*").eq("id", billedFeeId).maybeSingle();
+    if (error) throw error;
+    fee = data;
+  }
   const prior = open.filter(b => !current.includes(b));
   let paymentRecords: any[] = [];
   if (current.length) {
