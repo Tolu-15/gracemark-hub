@@ -215,7 +215,7 @@ export async function getStudentHistory(service: SupabaseClient, studentId: stri
 
   const [joinedInvoices, scratchCards] = await Promise.all([
     service.from("payment_invoices")
-      .select("*, fee_structures(term, academic_sessions(name)), payment_transactions(*, fee_allocations(excess, fee_refund_events(status,amount)), fee_payment_resolutions(kind,amount))")
+      .select("*, fee_structures(term, academic_sessions(name)), payment_transactions(*, fee_allocations(excess, legacy_test_confirmed_at, fee_refund_events(status,amount)), fee_payment_resolutions(kind,amount))")
       .eq("student_id", studentId)
       .order("issued_at", { ascending: false }),
     service.from("scratch_card_purchases")
@@ -246,6 +246,7 @@ export async function getStudentHistory(service: SupabaseClient, studentId: stri
 
     const mapped = (txs || []).map((t: any) => ({
       ...t,
+      fee_payment_resolutions: one(t.fee_allocations)?.legacy_test_confirmed_at ? null : t.fee_payment_resolutions,
       reference: t.payment_reference,
       payment_date: t.paid_at,
       payment_gateway: t.gateway,

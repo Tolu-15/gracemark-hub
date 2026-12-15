@@ -864,3 +864,22 @@ test("admin comparison and refund confirmation use only school Paystack GETs and
   assert.equal((await books.POST(request(path,event))).status,200);
   assert.deepEqual(writes[0].value,{p_tx:"tx",p_reference:"123",p_method:"paystack",p_status:"completed",p_amount:50,p_expected:100,p_reason:"Test",p_actor:"profile"});
 });
+
+test("a confirmed portal-only refund test leaves the payer receipt unchanged", async t => {
+  const tables = schoolFees(t);
+  const invoice = tables.payment_invoices[0];
+  const entry = {
+    id: "receipt", amount: 100, status: "success", payment_reference: "GMF-SCHOOL-fixture",
+    paid_at: "2026-01-01T00:00:00Z", gateway: "paystack",
+    fee_allocations: { excess: 0, legacy_test_confirmed_at: "2026-01-02T00:00:00Z" },
+    fee_payment_resolutions: { kind: "refund", amount: 50 },
+  };
+  invoice.payment_transactions = [entry];
+  const read = () => financeService.getStudentHistory(db.getServiceClient()!, "pupil");
+  const history = await read();
+  assert.equal(history.payments[0].amount, 100);
+  assert.equal(history.payments[0].allocations[0].refunded, 0);
+  assert.equal(history.payments[0].fee_payment_resolutions, null);
+  invoice.payment_transactions = [{ ...entry, fee_allocations: { excess: 50 } }];
+  assert.equal((await read()).payments[0].allocations[0].refunded, 50);
+});

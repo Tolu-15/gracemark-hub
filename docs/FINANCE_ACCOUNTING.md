@@ -1,6 +1,6 @@
 # School fee accounting release guide
 
-This change is for review. No live database migration, charge, refund, deployment or merge forms part of the implementation.
+Supabase recorded the approved database migration as `20261215210501_fee_accounting`. Do not reapply it to a database with that version. The application release requires separate review and approval.
 
 ## Audit and design
 
@@ -19,6 +19,12 @@ The upgrade keeps the existing fee editor, invoice generation, manual posting, s
 - Outstanding is the sum of nonnegative unpaid balances for issued bills, including overdue, paid and partly paid statuses. Invoice totals already include approved reductions. Student counts aggregate selected bills per student. Statements reconstruct the original bill before reductions and post changes in discount as separate entries. Opening balance carries earlier sessions and earlier terms in a selected session plus entries before the date filter. Excess is shown separately from debits and credits.
 - Dates use Lagos time. Cash reports use posting dates, including the recording date of a completed refund. Weeks begin Monday. Invoice metrics use current balances on bills issued in the range. A method filter instead selects bills with successful payments by that method in range. Historical class and period come from each invoice. The screen and file exports share the same searched, sorted rows and totals across all pages.
 - The admin API uses the existing trusted-device and unrestricted administrator checks. Financial RPCs and tables are unavailable to anonymous and authenticated browsers. Only the server can invoke posting functions. The audit trail combines original rows, adjustments, refund transitions and verification entries. Actor identifiers are the existing database user IDs.
+
+## Confirmed portal-only tests
+
+The migration can identify a specific pre-existing resolution that was recorded during a test without any transfer. This requires explicit confirmation and an exact match to the original record. An optional transaction-local `gracemark.confirmed_test_digest` binds the attestation to the original resolution and receipt. The value is kept outside source control. Leave it unset for normal migrations. Unmatched attestations or unexplained differences abort the transaction.
+
+The original resolution stays unchanged. The new allocation stores a confirmation timestamp and the audit trail records the correction. The old duplicate view, refund limit, receipt and accounting snapshot exclude this entry from actual refunds. This never cancels or discounts the underlying successful payment.
 
 ## Operator workflow
 
@@ -56,8 +62,8 @@ Set `CHROME_BIN` if Chromium is outside `/usr/bin/chromium`. The SQL harness cre
 
 1. Review the diff, access policies and receipt samples. Check schema prerequisites from `schema_v2_canonical.sql`, security script 025, audit script 029, profile restrictions 044, follow-up 051, student fee adjustments and school fee checkouts. Confirm the canonical sync trigger is the only invoice balance writer on transaction insert. Do not replay the baseline schema.
 2. Use an isolated staging copy with anonymized records and test credentials only. Confirm a restorable backup and capture pre-change counts, references, principal sums, invoice credits and resolution totals. Inspect discrepancies, previously changed bills, unexpected reference collisions and any historic payments outside the canonical tables. Confirm both service and browser privileges.
-3. Apply only `supabase/migrations/20261215180000_fee_accounting.sql` once in staging using a transaction-capable SQL runner. It takes write locks while seeding splits and has a five-second lock acquisition timeout. A failed preflight should roll back. Review the cause before retrying. Check PostgREST schema reload, old and new receipt reads, UI flows, actual multi-connection races, API response size and totals at the school's volume.
-4. Obtain explicit approval for production. Schedule a quiet window, take a fresh backup and repeat the verified migration before releasing the application. Keep the current Paystack webhook URL, secrets, switches and account separation. Compare control totals, monitor webhook retries and check reconciliation. Do not replay actual charges or initiate refunds for validation.
+3. Apply only `supabase/migrations/20261215210501_fee_accounting.sql` once in staging using a transaction-capable SQL runner. It takes write locks while seeding splits and has a five-second lock acquisition timeout. A failed preflight should roll back. Review the cause before retrying. Check PostgREST schema reload, old and new receipt reads, UI flows, actual multi-connection races, API response size and totals at the school's volume.
+4. Obtain explicit approval for the application release. Verify the database migration version before deploying. Skip the database step on the already migrated project. Keep the current Paystack webhook URL, secrets, switches and account separation. Compare control totals, monitor webhook retries and check reconciliation. Do not replay actual charges or initiate refunds for validation.
 5. For an application regression, revert to the previous reviewed application build while retaining the accounting tables, guards and trigger. Suspend administrative refund edits and do not rely on the older duplicate queue. It cannot represent partial events. For a database regression, pause affected writes, preserve every intervening transaction and event, and issue a reviewed forward correction. Restoring the old gross-only trigger after refunds would re-credit reversed principal. Do not drop history or restore an old backup over new payments.
 
 ## Remaining limits

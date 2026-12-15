@@ -23,8 +23,8 @@ create table fee_structures(id int,term text,class_id int,academic_session_id in
 create table payment_invoices(id uuid primary key,student_id uuid,invoice_number text,issued_at timestamptz,status payment_status_enum,total_amount numeric,amount_paid numeric,discount_amount numeric,fee_structure_id int,due_date date,updated_at timestamptz);
 insert into payment_invoices values('${bill}','${student}','INV',now(),'partially_paid',200,100,0,1,null,now());
 create table payment_transactions(id uuid primary key,invoice_id uuid,amount numeric,paid_at timestamptz,gateway text,status text,payment_reference text unique,receipt_number text unique,verified_by uuid,gateway_response jsonb);
-create table audit_logs(created_at timestamptz,metadata jsonb,summary text,actor_user_id uuid,action text);
-create table fee_payment_resolutions(transaction_id uuid primary key,amount numeric,recorded_by uuid);
+create table audit_logs(created_at timestamptz default now(),metadata jsonb,summary text,actor_user_id uuid,action text,actor_role text,entity_type text,entity_id text);
+create table fee_payment_resolutions(transaction_id uuid primary key,amount numeric,recorded_by uuid,kind text default 'refund',note text default 'fixture',recorded_at timestamptz default now());
 create table school_fee_checkouts(reference text);
 create table student_fee_adjustments(id uuid);
 grant select,insert,update on all tables in schema public to service_role;
@@ -52,11 +52,44 @@ create trigger trg_sync_invoice_payment_status after insert or update of status,
       ],
     );
   await pay(one, 100);
-  await db.exec(
-    fs.readFileSync(
-      "supabase/migrations/20261215180000_fee_accounting.sql",
-      "utf8",
+  await db.query("insert into fee_payment_resolutions values($1,50,$2)", [
+    one,
+    admin,
+  ]);
+  const migration = fs.readFileSync(
+    "supabase/migrations/20261215210501_fee_accounting.sql",
+    "utf8",
+  );
+  await assert.rejects(db.exec(migration), /Reconcile historical/);
+  await db.exec("rollback");
+  const digest = (
+    await db.query(
+      "select encode(sha256(convert_to(jsonb_build_array(r.transaction_id,r.kind,r.amount,r.note,r.recorded_by,extract(epoch from r.recorded_at),t.payment_reference,t.receipt_number,t.amount)::text,'UTF8')),'hex') as digest from fee_payment_resolutions r join payment_transactions t on t.id=r.transaction_id",
+    )
+  ).rows[0].digest;
+  await assert.rejects(
+    db.exec(
+      migration.replace(
+        "begin;",
+        "begin; set local gracemark.confirmed_test_digest='invalid';",
+      ),
     ),
+    /no longer matches/,
+  );
+  await db.exec("rollback");
+  await db.exec(
+    migration.replace(
+      "begin;",
+      "begin; set local gracemark.confirmed_test_digest='" + digest + "';",
+    ),
+  );
+  assert.equal(
+    (await db.query("select * from fee_payment_resolutions")).rows.length,
+    1,
+  );
+  assert.equal(
+    (await db.query("select * from duplicate_fee_payments")).rows.length,
+    0,
   );
   await db.exec("set role service_role");
   const snapshot = async () =>
@@ -73,6 +106,9 @@ create trigger trg_sync_invoice_payment_status after insert or update of status,
       "select record_fee_refund($1,$2,'manual',$3,$4,'Test refund',$5,$6)",
       [id, ref, status, amount, actor, expected],
     );
+  assert.equal((await snapshot()).legacy.length, 0);
+  assert.equal((await snapshot()).verification[0].Type, "Test correction");
+  await refund("test-available", "failed", 100, 100, one);
   await pay(two, 100, "manual");
   await assert.rejects(pay(two, 100));
   await assert.rejects(pay(randomUUID(), 100, "manual"));
