@@ -24,6 +24,7 @@ interface StudentProfile {
 
 interface FeeSummary {
   outstandingBalance: number;
+  balanceBroughtForward: number;
   status: "FULLY PAID" | "PARTIALLY PAID" | "UNPAID";
 }
 
@@ -35,7 +36,8 @@ export default function StudentDashboardPage() {
   const [term, setTerm] = useState("term1");
   const [feeSummary, setFeeSummary] = useState<FeeSummary>({
     outstandingBalance: 0,
-    status: "FULLY PAID",
+    balanceBroughtForward: 0,
+    status: "UNPAID",
   });
 
   // Latest published (frozen) report for the selected term
@@ -100,6 +102,7 @@ export default function StudentDashboardPage() {
           if (fin) {
             setFeeSummary({
               outstandingBalance: fin.outstandingBalance,
+              balanceBroughtForward: fin.balanceBroughtForward,
               status: formatPaymentStatus(fin.status) as any,
             });
           }
@@ -291,6 +294,11 @@ export default function StudentDashboardPage() {
                 {formatCurrency(feeSummary.outstandingBalance)}
               </div>
               <span className="text-[11px] text-slate-400 block mt-0.5">Outstanding Balance</span>
+              {feeSummary.balanceBroughtForward > 0 && (
+                <span className="text-xs text-amber-200 block mt-1">
+                  Includes {formatCurrency(feeSummary.balanceBroughtForward)} brought forward
+                </span>
+              )}
             </div>
             <Link
               href="/student/school-fees"

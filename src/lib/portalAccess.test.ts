@@ -38,7 +38,8 @@ function fixture(t: import("node:test").TestContext, role: string) {
     subject_teacher_assignments: [{ id: "assignment", teacher_user_id: "profile", class_id: "A",
       subject_id: "maths", academic_session_id: "now-id", status: "active" }],
     scratch_card_history: [], scratch_cards: [], scratch_card_purchases: [], audit_logs: [], payment_invoices: [],
-    results: [], academic_terms: [], student_subject_optouts: [], payment_transactions: [],
+    results: [], academic_terms: [], student_subject_optouts: [], payment_transactions: [], school_fee_checkouts: [], fee_structures: [],
+    portal_access_settings: [],
     attendance_records: [], attendance_summaries: [],
     student_enrollments: [{ id: "enr", student_id: "pupil", class_id: "A", academic_session_id: "old-id",
       academic_sessions: { name: "old" }, classes: { name: "JSS 1" } }],
@@ -79,10 +80,33 @@ function fixture(t: import("node:test").TestContext, role: string) {
       single: async () => ({ data: rows[0], error: error ?? (rows.length === 1 ? null : "Expected one row") }),
       upsert: async (value: any) => { writes.push({ table, value }); return { error: null }; },
       insert(value: any) {
+        if (table === "payment_transactions") {
+          const parts = Array.isArray(value) ? value : [value];
+          if (parts.some(p => tables[table].some(row => row.payment_reference === p.payment_reference))) {
+            error = { code: "23505" };
+            return q;
+          }
+          for (const part of parts) {
+            const invoice = tables.payment_invoices.find(i => i.id === part.invoice_id);
+            assert.ok(invoice);
+            const entry = { id: "payment-" + tables[table].length, ...part };
+            tables[table].push(entry);
+            invoice.payment_transactions.push(entry);
+            if (part.status === "success") invoice.amount_paid += part.amount;
+          }
+          return q;
+        }
         if (value.payment_reference && tables[table].some(row => row.payment_reference === value.payment_reference)) {
           error = { code: "23505" };
         } else {
           const row = { id: table + "-" + tables[table].length, ...value };
+          if (table === "payment_invoices") {
+            const fee = tables.fee_structures.find(f => f.id === row.fee_structure_id);
+            row.fee_structures = { term: fee?.term, academic_sessions: tables.academic_sessions.find(s => s.id === fee?.academic_session_id) };
+            row.amount_paid = 0;
+            row.status = "issued";
+            row.payment_transactions = [];
+          }
           tables[table].push(row);
           rows = [row];
         }
@@ -248,10 +272,23 @@ test("invalid feedback is rejected before contacting the verification or email p
   assert.equal((await feedback(request("/", null))).status, 400);
 });
 
-test("retrying a manual payment returns the original receipt and rejects a changed amount", async t => {
+function schoolFees(t: import("node:test").TestContext) {
   const { tables } = fixture(t, "admin");
-  t.mock.method(financeService, "buildStudentFinance", async () => ({ invoice: { id: "invoice", status: "issued" } }));
-  t.mock.method(financeService, "evaluatePortalAccess", async () => ({}));
+  tables.app_settings[0] = { current_session_id: "now-id", current_term: "term2" };
+  tables.academic_sessions[0].name = "2026/2027";
+  tables.student_enrollments[0] = {
+    id: "enr", student_id: "pupil", class_id: "A", academic_session_id: "now-id", status: "active",
+  };
+  tables.fee_structures.push({ id: "fee2", class_id: "A", academic_session_id: "now-id", term: "term2", total_amount: 60000 });
+  tables.payment_invoices.push({
+    id: "first", student_id: "pupil", status: "partially_paid", total_amount: 50000, amount_paid: 30000,
+    fee_structures: { term: "term1", academic_sessions: { name: "2026/2027" } }, payment_transactions: [],
+  });
+  return tables;
+}
+
+test("retrying a manual payment returns the original receipt and rejects a changed amount", async t => {
+  const tables = schoolFees(t);
   const send = (amount: number) => {
     const req = request("/", { student_id: "pupil", amount, method: "cash" });
     req.headers.set("Idempotency-Key", "00000000-0000-4000-8000-000000000001");
@@ -264,12 +301,129 @@ test("retrying a manual payment returns the original receipt and rejects a chang
   assert.equal((await first.json()).receipt_number, (await retry.json()).receipt_number);
   assert.equal((await send(200)).status, 409);
   assert.equal(tables.payment_transactions.length, 1);
+  assert.equal(tables.payment_transactions[0].invoice_id, "first");
+  assert.equal(tables.payment_invoices[0].amount_paid, 30100);
+});
+
+test("manual payment settles first-term arrears and only the remainder reduces second term", async t => {
+  const tables = schoolFees(t);
+  const summary = async () => (await (await finance(request("/?student_id=pupil"))).json()).finance;
+  const before = await summary();
+  assert.equal(before.balanceBroughtForward, 20000);
+  assert.deepEqual(before.previousBalances, [{ term: "First Term", session: "2026/2027", balance: 20000 }]);
+  assert.equal(before.outstandingBalance, 80000);
+  assert.equal(before.invoice.total_amount, 60000);
+  const send = (amount: number) => {
+    const req = request("/", { student_id: "pupil", amount, method: "bank_transfer" });
+    req.headers.set("Idempotency-Key", "00000000-0000-4000-8000-000000000002");
+    return collect(req);
+  };
+  assert.equal((await send(80001)).status, 409);
+  const response = await (await send(25000)).json();
+  assert.equal(response.outstanding_balance, 55000);
+  assert.equal((await (await send(25000)).json()).receipt_number, response.receipt_number);
+  assert.deepEqual(tables.payment_transactions.map(p => p.amount), [20000, 5000]);
+  const after = await summary();
+  assert.equal(after.balanceBroughtForward, 0);
+  assert.equal(after.amountPaid, 5000);
+  assert.equal(after.status, "PARTIALLY PAID");
+  const history = await (await finance(request("/?student_id=pupil&history=1"))).json();
+  assert.equal(history.payments.length, 1);
+  assert.equal(history.payments[0].amount, 25000);
+  assert.equal(history.payments[0].allocations.length, 2);
+  assert.equal(history.payments[0].receipt_number, response.receipt_number);
+  assert.equal(history.invoices.length, 2);
+  tables.app_settings[0].current_term = "term3";
+  const third = await summary();
+  assert.equal(third.balanceBroughtForward, 55000);
+  assert.equal(third.currentTermAmount, 0);
+  assert.equal(third.invoice.term, "Second Term");
+  assert.equal(third.outstandingBalance, 55000);
+});
+
+test("Paystack callback and webhook use one reference when a payment clears two terms", async t => {
+  const tables = schoolFees(t);
+  const service = db.getServiceClient()!;
+  const before = await financeService.buildStudentFinance(service, "pupil");
+  const invoiceId = before!.invoice!.id;
+  const txn = { reference: "GMF-SCHOOL-verified", domain: "test", status: "success", currency: "NGN", requested_amount: 8000000, amount: 8000253, fees: 253, metadata: { invoice_id: invoiceId } };
+  assert.equal((await financeService.applySchoolFeePayment(service, txn)).ok, false);
+  tables.school_fee_checkouts.push({ reference: txn.reference, invoice_id: invoiceId, student_id: "pupil", amount_kobo: txn.requested_amount, mode: "test" });
+  for (const mismatch of [{amount: 10000}, {domain: "live"}, {metadata: {invoice_id: "other"}}]) {
+    assert.equal((await financeService.applySchoolFeePayment(service, {...txn, ...mismatch})).ok, false);
+  }
+  const callback = await financeService.applySchoolFeePayment(service, txn, { invoiceId, studentId: "pupil" });
+  const webhook = await financeService.applySchoolFeePayment(service, txn);
+  assert.ok(callback.ok && webhook.ok);
+  assert.equal(callback.receipt_number, webhook.receipt_number);
+  assert.equal(callback.outstanding_balance, 0);
+  assert.equal(callback.status, "FULLY PAID");
+  assert.deepEqual(tables.payment_invoices.map(i => i.amount_paid), [50000, 60000]);
+  assert.equal(tables.payment_transactions.length, 2);
+  tables.app_settings[0].current_term = "term3";
+  const third = await financeService.buildStudentFinance(service, "pupil");
+  assert.equal(third?.balanceBroughtForward, 0);
+  assert.equal(third?.status, "FULLY PAID");
+});
+
+test("student fees show the selected class's custom items and deadline alongside arrears", async t => {
+  const tables = schoolFees(t);
+  const items = [{ name: "Books and materials", amount: 18000 }, { name: "Bus service", amount: 42000 }];
+  tables.fee_structures[0].fee_items = items;
+  tables.fee_structures[0].due_date = "2027-01-15";
+  tables.fee_structures.push({
+    id: "other-fee", class_id: "B", academic_session_id: "now-id", term: "term2",
+    total_amount: 99999, fee_items: [{ name: "Different class fee", amount: 99999 }],
+  });
+  const service = db.getServiceClient()!;
+  const before = await financeService.buildStudentFinance(service, "pupil");
+  assert.deepEqual(before?.feeStructure?.fee_items, items);
+  assert.equal(before?.feeStructure?.due_date, "2027-01-15");
+  assert.equal(before?.currentTermAmount, 60000);
+  assert.equal(before?.balanceBroughtForward, 20000);
+  const invoice = tables.payment_invoices.find(i => i.id === before?.invoice?.id)!;
+  invoice.amount_paid = 10000;
+  tables.fee_structures[0].fee_items = [{ name: "Books and materials", amount: 18000 }];
+  tables.fee_structures[0].total_amount = 18000;
+  tables.fee_structures[0].due_date = "2027-01-30";
+  const after = await financeService.buildStudentFinance(service, "pupil");
+  assert.equal(after?.invoice?.due_date, "2027-01-30");
+  assert.equal(after?.currentTermAmount, 18000);
+  assert.equal(after?.amountPaid, 10000);
+  assert.equal(after?.outstandingBalance, 28000);
+});
+
+test("approved fee reductions survive invoice refreshes and class fee edits", async t => {
+  const tables = schoolFees(t);
+  const service = db.getServiceClient()!;
+  const before = await financeService.buildStudentFinance(service, "pupil");
+  const invoice = tables.payment_invoices.find(i => i.id === before?.invoice?.id)!;
+  invoice.discount_amount = 10000;
+  invoice.discount_kind = "scholarship";
+  invoice.total_amount = 50000;
+  assert.equal((await financeService.buildStudentFinance(service, "pupil"))?.currentTermAmount, 50000);
+  tables.fee_structures[0].total_amount = 65000;
+  assert.equal((await financeService.buildStudentFinance(service, "pupil"))?.currentTermAmount, 55000);
+  invoice.discount_amount = 65000;
+  invoice.total_amount = 0;
+  invoice.status = "paid";
+  tables.payment_invoices[0].amount_paid = 50000;
+  const sponsored = await financeService.buildStudentFinance(service, "pupil");
+  assert.equal(sponsored?.outstandingBalance, 0);
+  assert.equal(sponsored?.statusCode, "paid");
+});
+
+test("fee adjustment approval rejects students", async t => {
+  const { POST: approve } = await import("../app/api/admin/finance/adjustments/route");
+  fixture(t, "student");
+  assert.equal((await approve(request("/", {}))).status, 403);
 });
 
 test("a view-only administrator cannot publish, promote or record payments", async t => {
   const { tables, writes } = fixture(t, "admin");
   tables.users[0].is_restricted_admin = true;
-  for (const handler of [publish, promote, collect]) assert.equal((await handler(request("/", {}))).status, 403);
+  const { POST: approve } = await import("../app/api/admin/finance/adjustments/route");
+  for (const handler of [publish, promote, collect, approve]) assert.equal((await handler(request("/", {}))).status, 403);
   assert.deepEqual(writes, []);
 });
 
@@ -307,11 +461,11 @@ test("checkout uses the order price and reference and returns the test checkout 
   const settings = await import("./systemSettings");
   settings.clearSettingsCache();
   tables.system_settings.push({ key: "scratch_card", value: { price: 1000, onlineEnabled: true } });
-  const oldKey = process.env.PAYSTACK_SECRET_KEY;
-  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
+  const oldKey = process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+  process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = "sk_test_fixture";
   t.after(() => {
-    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
-    else process.env.PAYSTACK_SECRET_KEY = oldKey;
+    if (oldKey === undefined) delete process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+    else process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = oldKey;
     settings.clearSettingsCache();
   });
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -376,11 +530,11 @@ test("returning to a term after checkout recovers the paid order even without a 
   tables.audit_logs = [];
   tables.system_settings.push({ key: "scratch_card", value: { price: 1000, onlineEnabled: true } });
   settings.clearSettingsCache();
-  const oldKey = process.env.PAYSTACK_SECRET_KEY;
-  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
+  const oldKey = process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+  process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = "sk_test_fixture";
   t.after(() => {
-    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
-    else process.env.PAYSTACK_SECRET_KEY = oldKey;
+    if (oldKey === undefined) delete process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+    else process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = oldKey;
     settings.clearSettingsCache();
   });
   let paid = false;
@@ -420,11 +574,11 @@ test("canceled scratch-card attempts clear while unresolved attempts still requi
   const canceled = { ...order, id: "order-canceled", reference: "GMC-canceled" };
   tables.scratch_card_purchases.push(canceled, legacy);
   tables.result_snapshots[0].report_type = "TR";
-  const oldKey = process.env.PAYSTACK_SECRET_KEY;
-  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
+  const oldKey = process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+  process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = "sk_test_fixture";
   t.after(() => {
-    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
-    else process.env.PAYSTACK_SECRET_KEY = oldKey;
+    if (oldKey === undefined) delete process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+    else process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = oldKey;
   });
   let legacyStatus: string | null = "ongoing";
   t.mock.method(globalThis, "fetch", async (url: string) => {
@@ -476,11 +630,11 @@ test("checkout retries recover stale missing references without clearing active 
   tables.result_snapshots[0].report_type = "TR";
   tables.system_settings.push({ key: "scratch_card", value: { price: 1000, onlineEnabled: true } });
   clearSettingsCache();
-  const oldKey = process.env.PAYSTACK_SECRET_KEY;
-  process.env.PAYSTACK_SECRET_KEY = "sk_test_fixture";
+  const oldKey = process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+  process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = "sk_test_fixture";
   t.after(() => {
-    if (oldKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
-    else process.env.PAYSTACK_SECRET_KEY = oldKey;
+    if (oldKey === undefined) delete process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY;
+    else process.env.PAYSTACK_SCRATCH_CARD_SECRET_KEY = oldKey;
     clearSettingsCache();
   });
 

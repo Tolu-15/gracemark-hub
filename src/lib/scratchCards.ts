@@ -1,3 +1,4 @@
+import { scratchCardSecret, secretForReference } from "@/lib/paystackAccounts";
 import { createHash, randomInt } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ApiActor } from "@/lib/apiAuth";
@@ -166,7 +167,7 @@ export async function withinGrace(service: SupabaseClient, cardId: string, viewe
  * fee-based portal lock (NEXT_PUBLIC_PAYMENTS_ENABLED) stay off. Also needs the Paystack secret key.
  */
 export async function onlineCardSalesEnabled(service: SupabaseClient) {
-  if (!process.env.PAYSTACK_SECRET_KEY) return false;
+  if (!scratchCardSecret()) return false;
   return (await getCardSettings(service)).onlineEnabled;
 }
 
@@ -192,7 +193,7 @@ export async function createPurchase(
   const key = createHash("sha256")
     .update(JSON.stringify([p.studentId, p.sessionId, p.termCode, latest?.reference]))
     .digest("hex");
-  const reference = `${REF_PREFIX.card}-${key}`;
+  const reference = `${REF_PREFIX.card}-CARD-${key}`;
   const { price } = await getCardSettings(service);
   const { error } = await service.from("scratch_card_purchases").insert({
     reference,
@@ -381,7 +382,7 @@ export async function recoverPendingPurchases(service: SupabaseClient, studentId
   const { data, error } = await pending();
   if (error) throw error;
   if (!data?.length) return null;
-  if (!process.env.PAYSTACK_SECRET_KEY?.trim()) return data[0].reference;
+  if (!secretForReference("GMC-legacy")) return data[0].reference;
 
   for (let offset = 0; offset < data.length; offset += 10) {
     await Promise.all(data.slice(offset, offset + 10).map(row => reconcileCardPurchase(service, row.reference, studentId)));

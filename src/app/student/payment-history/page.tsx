@@ -101,7 +101,9 @@ export default function StudentPaymentHistoryPage() {
                         {p.reference || p.transaction_reference || "—"}
                       </td>
                       <td className="px-5 py-3.5 text-slate-600">
-                        {p.payment_invoices?.academic_session || "—"} • {p.payment_invoices?.term || "—"}
+                        {p.allocations.map((part: { session: string; term: string }, i: number) => (
+                          <div key={i}>{part.session} · {part.term}</div>
+                        ))}
                       </td>
                       <td className="px-5 py-3.5 text-slate-600">
                         {formatDate(p.payment_date || p.created_at)}

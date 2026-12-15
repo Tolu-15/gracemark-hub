@@ -6,13 +6,17 @@ import { PAYMENTS_ENABLED } from "@/lib/features";
 import { useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { resolveStudentUserIdCandidates } from "@/lib/auth";
-import { formatCurrency, formatDate, getStudentHistory } from "@/lib/schoolFinance";
+import { formatCurrency, formatDate, getStudentCurrentInvoice, getStudentHistory } from "@/lib/schoolFinance";
+import { kobo } from "@/lib/feeBalances";
 import type { ScratchCardPaymentRecord } from "@/lib/financeServer";
 import ScratchCardPaymentRecords from "@/components/student/ScratchCardPaymentRecords";
 
 export default function StudentFinancialReportPage() {
   const router = useRouter();
   const [invoices, setInvoices] = useState<any[]>([]);
+  const [current, setCurrent] = useState<{
+    session: string; termName: string; balanceBroughtForward: number; outstandingBalance: number;
+  } | null>(null);
   const [scratchCardPayments, setScratchCardPayments] = useState<ScratchCardPaymentRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -30,14 +34,16 @@ export default function StudentFinancialReportPage() {
         const candidateIds = await resolveStudentUserIdCandidates(user.id);
         const { data: std } = await supabase
           .from("students")
-          .select("id, name, admission_no, classes:class_id(name)")
+          .select("id")
           .in("user_id", candidateIds)
           .maybeSingle();
 
         if (std) {
+          // Issue the active term before loading the statement, even on the first visit.
+          if (PAYMENTS_ENABLED) setCurrent(await getStudentCurrentInvoice(std.id));
           const { invoices: invList, scratchCardPayments } = await getStudentHistory(std.id);
           setScratchCardPayments(scratchCardPayments);
-          setInvoices(invList || []);
+          setInvoices(invList.filter(inv => inv.status !== "cancelled" && inv.status !== "draft"));
         }
       } catch (err) {
         console.error("Financial report load error:", err);
@@ -51,7 +57,7 @@ export default function StudentFinancialReportPage() {
 
   const totalInvoiced = invoices.reduce((sum, inv) => sum + Number(inv.total_amount || 0), 0);
   const totalPaid = invoices.reduce((sum, inv) => sum + Number(inv.amount_paid || 0), 0);
-  const totalBalance = Math.max(0, totalInvoiced - totalPaid);
+  const totalBalance = invoices.reduce((sum, inv) => sum + Math.max(0, kobo(inv.total_amount) - kobo(inv.amount_paid)), 0) / 100;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
@@ -85,6 +91,13 @@ export default function StudentFinancialReportPage() {
           </div>
         </div>
 
+        {current && current.balanceBroughtForward > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+            <h2 className="font-semibold">{current.termName} · {current.session}</h2>
+            <p className="mt-1">Balance brought forward <strong>{formatCurrency(current.balanceBroughtForward)}</strong></p>
+            <p>Total outstanding through this term <strong>{formatCurrency(current.outstandingBalance)}</strong></p>
+          </div>
+        )}
         <ScratchCardPaymentRecords payments={scratchCardPayments} loading={loading} />
 
         {/* Invoices Breakdown Table */}

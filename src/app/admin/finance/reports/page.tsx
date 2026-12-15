@@ -6,7 +6,8 @@ import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabase/client";
 import { getAppSettings } from "@/lib/appSettings";
 import { getAcademicSessions } from "@/lib/academicSessions";
-import { ClassRecord } from "@/types/database";
+import { getInvoicesByStudent } from "@/lib/schoolFinance";
+import { feeBalance, kobo } from "@/lib/feeBalances";
 
 interface ClassFinancialSummary {
   classId: string;
@@ -14,13 +15,13 @@ interface ClassFinancialSummary {
   studentCount: number;
   totalBilled: number;
   totalPaid: number;
+  broughtForward: number;
   outstanding: number;
   collectionRate: number;
 }
 
 export default function AdminFinanceReportsPage() {
   const [summaries, setSummaries] = useState<ClassFinancialSummary[]>([]);
-  const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -35,12 +36,12 @@ export default function AdminFinanceReportsPage() {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const [{ data: classesData }, settings, { data: invoicesData, error: iErr }, { data: studentsData }, dbSessions] =
+      const [{ data: classesData }, settings, invoices, students, dbSessions] =
         await Promise.all([
           supabase.from("classes").select("id, name").order("name"),
           getAppSettings(),
-          supabase.from("payment_invoices").select("*, fee_structures(class_id, term, academic_sessions(name))"),
-          supabase.from("students").select("id, class_id, current_class_id"),
+          getInvoicesByStudent(),
+          supabase.from("students").select("id, current_class_id"),
           getAcademicSessions(),
         ]);
 
@@ -50,48 +51,38 @@ export default function AdminFinanceReportsPage() {
       const names = dbSessions.map((s) => s.name);
       setSessionsList(names);
 
-      if (settings?.current_session && names.includes(settings.current_session)) {
-        setSession(settings.current_session);
-      } else if (names.length > 0) {
-        setSession(names[0]);
-      } else {
-        setSession("");
+      if (!session && names.length) {
+        setSession(settings?.current_session && names.includes(settings.current_session) ? settings.current_session : names[0]);
+        setTerm(settings?.current_term || "term1");
+        return;
       }
+      const { data: studentsData, error } = students.error
+        ? await supabase.from("students").select("id, class_id")
+        : students;
+      if (error) throw error;
+      if (loadSeqRef.current !== seq) return;
+      const placements = new Map<string, string>();
+      for (const s of studentsData as any[]) placements.set(s.id, s.current_class_id || s.class_id);
+      const balances = [...invoices].map(([id, rows]) => {
+        const balance = feeBalance(rows, session, term);
+        const classId = balance.current[0]?.classId || placements.get(id) || balance.open.at(-1)?.classId;
+        return { classId, ...balance };
+      });
 
-      if (settings?.current_term) {
-        setTerm(settings.current_term);
-      }
-
-      setClasses(classesData || []);
-      if (iErr) throw iErr;
-
-      // Group by class
-      const clsList = classesData || [];
-      const stdList = (studentsData || []).map((s: any) => ({ ...s, class_id: s.current_class_id || s.class_id }));
-      const one = (v: any) => (Array.isArray(v) ? v[0] : v);
-      const invList = (invoicesData || [])
-        .map((i: any) => {
-          const fee = one(i.fee_structures);
-          return { ...i, class_id: fee?.class_id, term: fee?.term, academic_session: one(fee?.academic_sessions)?.name };
-        })
-        .filter(
-        (i: any) =>
-          (!session || i.academic_session === session) && (!term || i.term === term)
-      );
-
-      const computed: ClassFinancialSummary[] = clsList.map((c) => {
-        const classStudents = stdList.filter((s: any) => s.class_id === c.id);
-        const classInvoices = invList.filter((i: any) => i.class_id === c.id);
-
-        const totalBilled = classInvoices.reduce((s: number, i: any) => s + Number(i.total_amount || 0), 0);
-        const totalPaid = classInvoices.reduce((s: number, i: any) => s + Number(i.amount_paid || 0), 0);
-        const outstanding = Math.max(0, totalBilled - totalPaid);
+      const computed: ClassFinancialSummary[] = (classesData || []).map((c) => {
+        const classStudents = [...placements.values()].filter(id => id === c.id);
+        const bills = balances.filter(b => b.classId === c.id);
+        const totalBilled = bills.reduce((s, b) => s + kobo(b.currentTermAmount), 0) / 100;
+        const totalPaid = bills.reduce((s, b) => s + kobo(b.amountPaid), 0) / 100;
+        const broughtForward = bills.reduce((s, b) => s + kobo(b.balanceBroughtForward), 0) / 100;
+        const outstanding = bills.reduce((s, b) => s + kobo(b.outstandingBalance), 0) / 100;
         const collectionRate = totalBilled > 0 ? +((totalPaid / totalBilled) * 100).toFixed(1) : 0;
 
         return {
           classId: c.id,
           className: c.name,
           studentCount: classStudents.length,
+          broughtForward,
           totalBilled,
           totalPaid,
           outstanding,
@@ -111,15 +102,16 @@ export default function AdminFinanceReportsPage() {
 
   const grandBilled = summaries.reduce((s, c) => s + c.totalBilled, 0);
   const grandPaid = summaries.reduce((s, c) => s + c.totalPaid, 0);
-  const grandOutstanding = Math.max(0, grandBilled - grandPaid);
+  const grandOutstanding = summaries.reduce((s, c) => s + kobo(c.outstanding), 0) / 100;
   const grandRate = grandBilled > 0 ? +((grandPaid / grandBilled) * 100).toFixed(1) : 0;
 
   function handleExportExcel() {
     const data = summaries.map((s) => ({
       Class: s.className,
       "Students Enrolled": s.studentCount,
-      "Total Billed (NGN)": s.totalBilled,
-      "Total Paid (NGN)": s.totalPaid,
+      "Balance brought forward (NGN)": s.broughtForward,
+      "Term fees (NGN)": s.totalBilled,
+      "Paid towards term (NGN)": s.totalPaid,
       "Outstanding Balance (NGN)": s.outstanding,
       "Collection Rate (%)": `${s.collectionRate}%`,
     }));
@@ -137,7 +129,7 @@ export default function AdminFinanceReportsPage() {
         <div>
           <h2 className="text-xl font-bold text-slate-900 tracking-tight">Financial Performance &amp; Reports</h2>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Cohort collection analytics, revenue reconciliation, and fee settlement ratios.
+            Outstanding balances include unpaid fees from earlier terms. Collection rates cover the selected term only.
           </p>
         </div>
         <button
@@ -160,11 +152,11 @@ export default function AdminFinanceReportsPage() {
       {/* KPI Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Billed</span>
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Term fees</span>
           <div className="text-2xl font-black text-slate-900 mt-1">₦{grandBilled.toLocaleString()}</div>
         </div>
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-xs font-bold uppercase tracking-wider text-emerald-600">Total Paid</span>
+          <span className="text-xs font-bold uppercase tracking-wider text-emerald-600">Paid towards term</span>
           <div className="text-2xl font-black text-emerald-600 mt-1">₦{grandPaid.toLocaleString()}</div>
         </div>
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
@@ -220,8 +212,9 @@ export default function AdminFinanceReportsPage() {
               <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold">
                 <th className="py-3 px-4">Class Cohort</th>
                 <th className="py-3 px-4">Enrolled Students</th>
-                <th className="py-3 px-4">Expected (₦)</th>
-                <th className="py-3 px-4">Collected (₦)</th>
+                <th className="py-3 px-4">Balance brought forward (₦)</th>
+                <th className="py-3 px-4">Term fees (₦)</th>
+                <th className="py-3 px-4">Paid towards term (₦)</th>
                 <th className="py-3 px-4">Outstanding (₦)</th>
                 <th className="py-3 px-4">Collection Progress</th>
               </tr>
@@ -229,13 +222,13 @@ export default function AdminFinanceReportsPage() {
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-400">
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
                     Computing class financial analytics…
                   </td>
                 </tr>
               ) : summaries.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-400">
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
                     No classes registered.
                   </td>
                 </tr>
@@ -244,6 +237,7 @@ export default function AdminFinanceReportsPage() {
                   <tr key={s.classId} className="hover:bg-slate-50/60 transition-colors">
                     <td className="py-3.5 px-4 font-bold text-slate-900">{s.className}</td>
                     <td className="py-3.5 px-4">{s.studentCount} students</td>
+                    <td className="py-3.5 px-4">₦{s.broughtForward.toLocaleString()}</td>
                     <td className="py-3.5 px-4">₦{s.totalBilled.toLocaleString()}</td>
                     <td className="py-3.5 px-4 font-bold text-emerald-600">₦{s.totalPaid.toLocaleString()}</td>
                     <td className="py-3.5 px-4 font-bold text-amber-600">₦{s.outstanding.toLocaleString()}</td>

@@ -5,6 +5,8 @@ import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useState, useEffect, useCallback } from "react";
 import { supabase, getAuthHeaders } from "@/lib/supabase/client";
 import { getAcademicSessions } from "@/lib/academicSessions";
+import { formatCurrency, getStudentCurrentInvoice } from "@/lib/schoolFinance";
+import { TERM_NAMES } from "@/lib/feeBalances";
 import { ClassRecord, StudentRecord } from "@/types/database";
 
 interface PaymentRecordItem {
@@ -51,14 +53,26 @@ export default function AdminFinancePaymentsPage() {
     notes: "",
   });
   const [saving, setSaving] = useState(false);
+  const [summary, setSummary] = useState<{
+    studentId: string; currentTermAmount: number; balanceBroughtForward: number; outstandingBalance: number;
+  } | null>(null);
+  const studentId = formData.student_id;
+  useEffect(() => {
+    if (!studentId || !isModalOpen) return;
+    let cancelled = false;
+    getStudentCurrentInvoice(studentId).then(fin => {
+      if (!cancelled && fin) setSummary({ ...fin, studentId });
+    });
+    return () => { cancelled = true; };
+  }, [studentId, isModalOpen]);
 
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [{ data: classesData }, { data: studentsData }, { data: txData, error: rErr }, dbSessions] = await Promise.all([
+      const [{ data: classesData }, studentResult, { data: txData, error: rErr }, dbSessions] = await Promise.all([
         supabase.from("classes").select("id, name").order("name"),
-        supabase.from("students").select("id, name, full_name, admission_no, class_id, current_class_id"),
+        supabase.from("students").select("id, full_name, admission_no, current_class_id"),
         supabase
           .from("payment_transactions")
           .select("*, payment_invoices(student_id, fee_structures(class_id, term, academic_sessions(name)))")
@@ -66,6 +80,10 @@ export default function AdminFinancePaymentsPage() {
         getAcademicSessions(),
       ]);
       if (rErr) throw rErr;
+      const { data: studentsData, error: studentError } = studentResult.error
+        ? await supabase.from("students").select("id, name, admission_no, class_id")
+        : studentResult;
+      if (studentError) throw studentError;
 
       const classList = (classesData as any[]) || [];
       const className = new Map(classList.map((c) => [c.id, c.name]));
@@ -85,6 +103,7 @@ export default function AdminFinancePaymentsPage() {
           const st = byId.get(inv?.student_id);
           return {
             ...t,
+            receipt_number: t.gateway_response?.fee_payment?.receipt || t.receipt_number,
             payment_gateway: t.gateway,
             payment_date: t.paid_at,
             students: st
@@ -136,7 +155,9 @@ export default function AdminFinancePaymentsPage() {
       sessionStorage.removeItem(storageKey);
 
       setIsModalOpen(false);
+      setSummary(null);
       setFormData({ student_id: "", amount: "", payment_gateway: "cash", notes: "" });
+      alert(`Payment recorded. Receipt ${json.receipt_number}. Remaining balance ${formatCurrency(json.outstanding_balance)}.`);
       loadData();
     } catch (err: any) {
       alert("Error recording payment: " + err.message);
@@ -174,7 +195,7 @@ export default function AdminFinancePaymentsPage() {
         <div>
           <h2 className="text-xl font-bold text-slate-900 tracking-tight">Fee Payment Ledger</h2>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Audit Paystack transactions, manual bank transfers, and verified student fee receipts.
+            A payment covering more than one term appears once per term under the same receipt number.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -278,6 +299,9 @@ export default function AdminFinancePaymentsPage() {
                   <tr key={p.id} className="hover:bg-slate-50/60 transition-colors">
                     <td className="py-3.5 px-4 font-mono font-bold text-slate-900">
                       {p.receipt_number || "—"}
+                      <span className="block text-[11px] text-slate-500 font-sans font-medium">
+                        {TERM_NAMES[p.payment_invoices?.term || ""]} · {p.payment_invoices?.academic_session}
+                      </span>
                     </td>
                     <td className="py-3.5 px-4 font-bold text-slate-900">
                       {p.students?.name || "Student"}
@@ -328,7 +352,7 @@ export default function AdminFinancePaymentsPage() {
                 <select
                   required
                   value={formData.student_id}
-                  onChange={(e) => setFormData({ ...formData, student_id: e.target.value })}
+                  onChange={(e) => { setSummary(null); setFormData({ ...formData, student_id: e.target.value, amount: "" }); }}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none"
                 >
                   <option value="">Choose student…</option>
@@ -340,11 +364,20 @@ export default function AdminFinancePaymentsPage() {
                 </select>
               </div>
 
+              {summary && summary.studentId === studentId && (
+                <div className="space-y-1 bg-slate-50 p-3 rounded-xl" role="status">
+                  <p className="flex justify-between">Balance brought forward <strong>{formatCurrency(summary.balanceBroughtForward)}</strong></p>
+                  <p className="flex justify-between">This term’s fees <strong>{formatCurrency(summary.currentTermAmount)}</strong></p>
+                  <p className="flex justify-between text-slate-950">Outstanding balance <strong>{formatCurrency(summary.outstandingBalance)}</strong></p>
+                  {summary.balanceBroughtForward > 0 && <p className="pt-1 text-amber-800">This payment will cover the oldest unpaid fees first.</p>}
+                </div>
+              )}
               <div>
                 <label className="block text-slate-500 font-semibold mb-1">Amount Paid (₦)</label>
                 <input
                   type="number"
-                  min="1"
+                  min="0.01"
+                  step="0.01"
                   required
                   value={formData.amount}
                   onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
@@ -379,7 +412,7 @@ export default function AdminFinancePaymentsPage() {
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={() => { setSummary(null); setIsModalOpen(false); }}
                   className="px-4 py-2 border border-slate-300 rounded-xl hover:bg-slate-100 transition"
                 >
                   Cancel
