@@ -132,6 +132,7 @@ export default function StudentSchoolFeesPage() {
         amount: checkout.amountKobo,
         currency: "NGN",
         ref: reference,
+        channels: ["bank_transfer", "bank"],
         metadata: {
           student_id: student.id,
           student_name: student.name,
