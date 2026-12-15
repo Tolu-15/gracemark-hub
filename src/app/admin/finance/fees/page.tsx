@@ -5,6 +5,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/lib/supabase/client";
 import { getAppSettings } from "@/lib/appSettings";
 import { getAcademicSessions } from "@/lib/academicSessions";
+import { readFeeItems, validateFeeItems, feeItemsTotal, type FeeItem } from "@/lib/feeItems";
 import { ClassRecord } from "@/types/database";
 
 interface FeeStructure {
@@ -13,10 +14,7 @@ interface FeeStructure {
   class_id?: string;
   academic_session: string;
   term: string;
-  tuition_amount: number;
-  registration_fee: number;
-  exam_fee: number;
-  facilities_fee: number;
+  fee_items: FeeItem[];
   total_amount: number;
   due_date?: string;
   status: "ACTIVE" | "INACTIVE";
@@ -45,18 +43,18 @@ export default function AdminFinanceFeesPage() {
     academic_session: "",
     term: "term1",
     class_id: "",
-    tuition_amount: 0,
-    registration_fee: 0,
-    exam_fee: 0,
-    facilities_fee: 0,
+    fee_items: [{ name: "", amount: "" }] as { name: string; amount: string }[],
     due_date: "",
     status: "ACTIVE" as "ACTIVE" | "INACTIVE",
     description: "",
   });
+  const [loadError, setLoadError] = useState("");
+  const [activePeriod, setActivePeriod] = useState({ session: "", term: "term1" });
   const [saving, setSaving] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [settings, { data: classesData }, { data: feesData, error: fErr }, dbSessions] = await Promise.all([
         getAppSettings(),
@@ -70,7 +68,7 @@ export default function AdminFinanceFeesPage() {
       setSessionIds(Object.fromEntries(dbSessions.map((s) => [s.name, s.id])));
 
       const activeSession = settings?.current_session || (names.length > 0 ? names[0] : "");
-      setFormData((prev) => ({ ...prev, academic_session: activeSession }));
+      setActivePeriod({ session: activeSession, term: settings?.current_term || "term1" });
 
       setClasses(classesData || []);
       if (fErr) throw fErr;
@@ -80,15 +78,14 @@ export default function AdminFinanceFeesPage() {
           return {
             ...f,
             academic_session: sess?.name || "",
-            registration_fee: 0,
-            exam_fee: Number(f.exam_levy || 0),
-            facilities_fee: Number(f.development_levy || 0),
+            fee_items: readFeeItems(f),
             status: "ACTIVE" as const,
           };
         })
       );
     } catch (err) {
       console.error("Failed to load fee structures:", err);
+      setLoadError("Could not load fee structures. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -103,10 +100,7 @@ export default function AdminFinanceFeesPage() {
         academic_session: fee.academic_session,
         term: fee.term,
         class_id: fee.class_id || "",
-        tuition_amount: fee.tuition_amount || 0,
-        registration_fee: fee.registration_fee || 0,
-        exam_fee: fee.exam_fee || 0,
-        facilities_fee: fee.facilities_fee || 0,
+        fee_items: fee.fee_items.map(item => ({ name: item.name, amount: String(item.amount) })),
         due_date: fee.due_date ? fee.due_date.slice(0, 10) : "",
         status: fee.status || "ACTIVE",
         description: fee.description || "",
@@ -114,13 +108,10 @@ export default function AdminFinanceFeesPage() {
     } else {
       setEditingFee(null);
       setFormData({
-        academic_session: sessionsList.length > 0 ? sessionsList[0] : "",
-        term: "term1",
-        class_id: classes.length ? classes[0].id : "",
-        tuition_amount: 0,
-        registration_fee: 0,
-        exam_fee: 0,
-        facilities_fee: 0,
+        academic_session: activePeriod.session,
+        term: activePeriod.term,
+        class_id: "",
+        fee_items: [{ name: "", amount: "" }],
         due_date: "",
         status: "ACTIVE",
         description: "",
@@ -141,6 +132,7 @@ export default function AdminFinanceFeesPage() {
       const { data: me } = await supabase.from("users").select("id").eq("auth_id", user?.id || "").maybeSingle();
       if (!me?.id) throw new Error("Could not identify your admin profile.");
 
+      const items = validateFeeItems(formData.fee_items);
       const cls = classes.find((c) => c.id === formData.class_id);
       const termLabel = formData.term === "term1" ? "First Term" : formData.term === "term2" ? "Second Term" : "Third Term";
       const payload: any = {
@@ -148,9 +140,7 @@ export default function AdminFinanceFeesPage() {
         term: formData.term,
         class_id: formData.class_id,
         title: `${cls?.name || "Class"} ${termLabel} Fees`,
-        tuition_amount: Number(formData.tuition_amount || 0),
-        development_levy: Number(formData.facilities_fee || 0),
-        exam_levy: Number(formData.exam_fee || 0),
+        fee_items: items,
         due_date: formData.due_date || null,
       };
 
@@ -169,7 +159,9 @@ export default function AdminFinanceFeesPage() {
       setIsModalOpen(false);
       loadData();
     } catch (err: any) {
-      alert("Error saving fee structure: " + err.message);
+      alert(err.code === "PGRST204" || err.code === "42703"
+        ? "Custom fee items are not set up in the connected database yet. Apply the custom fee items migration before saving."
+        : "Error saving fee structure: " + err.message);
     } finally {
       setSaving(false);
     }
@@ -193,7 +185,7 @@ export default function AdminFinanceFeesPage() {
     if (search) {
       const q = search.toLowerCase();
       const cName = f.classes?.name?.toLowerCase() || "all";
-      const desc = f.description?.toLowerCase() || "";
+      const desc = f.fee_items.map(item => item.name).join(" ").toLowerCase();
       return cName.includes(q) || desc.includes(q);
     }
     return true;
@@ -204,9 +196,9 @@ export default function AdminFinanceFeesPage() {
       {/* Page Header */}
       <div className="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">Tuition &amp; Fee Structures</h2>
+          <h2 className="text-xl font-bold text-slate-900 tracking-tight">Class Fee Structures</h2>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Configure fee breakdowns, tuition rates, and deadlines by cohort and academic term.
+            Choose a class and term, add your own fee names and amounts, and set a payment deadline.
           </p>
         </div>
         <button
@@ -224,7 +216,7 @@ export default function AdminFinanceFeesPage() {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search by class or notes…"
+          placeholder="Search by class or fee item…"
           className="px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-900"
         />
 
@@ -267,6 +259,7 @@ export default function AdminFinanceFeesPage() {
 
       </div>
 
+      {loadError && <p role="alert" className="text-sm text-red-700">{loadError}</p>}
       {/* Table */}
       <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden">
         <div className="portal-table-wrap overflow-x-auto">
@@ -275,9 +268,7 @@ export default function AdminFinanceFeesPage() {
               <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold">
                 <th className="py-3 px-4">Class</th>
                 <th className="py-3 px-4">Session / Term</th>
-                <th className="py-3 px-4">Tuition</th>
-                <th className="py-3 px-4">Exam Levy</th>
-                <th className="py-3 px-4">Dev. Levy</th>
+                <th className="py-3 px-4">Fee items</th>
                 <th className="py-3 px-4 font-bold text-slate-700">Total</th>
                 <th className="py-3 px-4">Due Date</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -286,14 +277,14 @@ export default function AdminFinanceFeesPage() {
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={6} className="py-12 text-center text-slate-400">
                     Loading fee structures…
                   </td>
                 </tr>
               ) : filteredFees.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
-                    No fee structures found. Click &quot;+ Add Fee Structure&quot; to configure tuition.
+                  <td colSpan={6} className="py-12 text-center text-slate-400">
+                    No fee structures found. Click &quot;+ Add Fee Structure&quot; to add fees for a class.
                   </td>
                 </tr>
               ) : (
@@ -305,11 +296,9 @@ export default function AdminFinanceFeesPage() {
                     <td className="py-3.5 px-4">
                       {fee.academic_session} • {fee.term}
                     </td>
-                    <td className="py-3.5 px-4">₦{Number(fee.tuition_amount || 0).toLocaleString()}</td>
-                    <td className="py-3.5 px-4">
-                      ₦{Number(fee.exam_fee || 0).toLocaleString()}
-                    </td>
-                    <td className="py-3.5 px-4">₦{Number(fee.facilities_fee || 0).toLocaleString()}</td>
+                    <td className="py-3.5 px-4"><ul className="space-y-1">{fee.fee_items.map((item, i) => (
+                      <li key={i} className="flex justify-between gap-6"><span>{item.name}</span><span>₦{item.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span></li>
+                    ))}</ul></td>
                     <td className="py-3.5 px-4 font-bold text-emerald-600">
                       ₦{Number(fee.total_amount || 0).toLocaleString()}
                     </td>
@@ -407,54 +396,34 @@ export default function AdminFinanceFeesPage() {
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Tuition (₦)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={formData.tuition_amount}
-                    onChange={(e) => setFormData({ ...formData, tuition_amount: Number(e.target.value) })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Exam Levy (₦)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={formData.exam_fee}
-                    onChange={(e) => setFormData({ ...formData, exam_fee: Number(e.target.value) })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Development Levy (₦)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={formData.facilities_fee}
-                    onChange={(e) => setFormData({ ...formData, facilities_fee: Number(e.target.value) })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none"
-                  />
-                </div>
-              </div>
-
+              <fieldset className="space-y-3">
+                <legend className="font-semibold text-slate-900">Fee items</legend>
+                <p className="text-slate-500">Students will see these names and amounts in the order shown.</p>
+                {formData.fee_items.map((item, index) => (
+                  <div key={index} className="grid grid-cols-[1fr_7rem_auto] gap-2 items-end">
+                    <label className="min-w-0">Fee name
+                      <input required maxLength={100} value={item.name} placeholder="Enter a fee name"
+                        onChange={e => setFormData({ ...formData, fee_items: formData.fee_items.map((row, i) => i === index ? { ...row, name: e.target.value } : row) })}
+                        className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                    </label>
+                    <label>Amount (₦)
+                      <input required type="number" min="0.01" max="99999999.99" step="0.01" value={item.amount}
+                        onChange={e => setFormData({ ...formData, fee_items: formData.fee_items.map((row, i) => i === index ? { ...row, amount: e.target.value } : row) })}
+                        className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                    </label>
+                    <button type="button" aria-label={"Remove fee item " + (index + 1)}
+                      onClick={() => setFormData({ ...formData, fee_items: formData.fee_items.filter((_, i) => i !== index) })}
+                      className="py-2 px-2 text-rose-700">Remove</button>
+                  </div>
+                ))}
+                <button type="button" disabled={formData.fee_items.length >= 100}
+                  onClick={() => setFormData({ ...formData, fee_items: [...formData.fee_items, { name: "", amount: "" }] })}
+                  className="rounded-lg border border-indigo-200 px-3 py-2 text-indigo-700">+ Add fee item</button>
+              </fieldset>
               <div className="p-3 bg-slate-100 rounded-xl flex items-center justify-between font-bold text-slate-800">
-                <span>Calculated Total:</span>
-                <span className="text-emerald-700 text-sm">
-                  ₦
-                  {(
-                    Number(formData.tuition_amount || 0) +
-                    Number(formData.exam_fee || 0) +
-                    Number(formData.facilities_fee || 0)
-                  ).toLocaleString()}
-                </span>
+                <span>Total fees</span>
+                <span>₦{feeItemsTotal(formData.fee_items.map(item => ({ ...item, amount: Number(item.amount) || 0 }))).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
               </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-500 font-semibold mb-1">Payment Deadline</label>
@@ -477,7 +446,7 @@ export default function AdminFinanceFeesPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || !formData.fee_items.length}
                   className="px-4 py-2 bg-slate-900 text-white rounded-xl hover:bg-slate-800 transition font-semibold"
                 >
                   {saving ? "Saving…" : "Save Structure"}

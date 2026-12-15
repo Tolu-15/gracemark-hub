@@ -135,11 +135,11 @@ const adminNavItems: NavItem[] = [
     label: "Manage Students",
     href: "/admin/students",
   },
-  // {
-  //   category: "Students & Portal",
-  //   label: "Payment Status",
-  //   href: "/admin/students/payment-status",
-  // },
+  {
+    category: "Students & Portal",
+    label: "Payment Status",
+    href: "/admin/students/payment-status",
+  },
   {
     category: "Students & Portal",
     label: "Portal Access Control",
@@ -150,21 +150,21 @@ const adminNavItems: NavItem[] = [
     label: "Student Logins",
     href: "/admin/students/logins",
   },
-  // {
-  //   category: "Finance & Fees",
-  //   label: "Fee Structure",
-  //   href: "/admin/finance/fees",
-  // },
-  // {
-  //   category: "Finance & Fees",
-  //   label: "School Fee Payments",
-  //   href: "/admin/finance/payments",
-  // },
-  // {
-  //   category: "Finance & Fees",
-  //   label: "Financial Reports",
-  //   href: "/admin/finance/reports",
-  // },
+  {
+    category: "Finance & Fees",
+    label: "Fee Structure",
+    href: "/admin/finance/fees",
+  },
+  {
+    category: "Finance & Fees",
+    label: "School Fee Payments",
+    href: "/admin/finance/payments",
+  },
+  {
+    category: "Finance & Fees",
+    label: "Financial Reports",
+    href: "/admin/finance/reports",
+  },
   {
     category: "Finance & Fees",
     label: "Scratch Cards",

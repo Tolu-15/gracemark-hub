@@ -120,7 +120,7 @@ export async function POST(req: NextRequest) {
       reference,
       amount,
       email,
-      public_key: await getPaystackPublicKey(service),
+      public_key: await getPaystackPublicKey(service, "admissions"),
     });
   } catch (err) {
     console.error("admissions apply error:", err);

@@ -1,3 +1,4 @@
+import { secretForReference } from "@/lib/paystackAccounts";
 import { PAYMENTS_ENABLED } from "@/lib/features";
 import { createHmac, timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
@@ -18,11 +19,17 @@ import { applyCardPayment } from "@/lib/scratchCards";
  * switched off is acknowledged and ignored, so Paystack stops retrying and nothing is recorded.
  */
 export async function POST(req: NextRequest) {
-  const secret = process.env.PAYSTACK_SECRET_KEY?.trim();
   const service = getServiceClient();
-  if (!secret || !service) return NextResponse.json({ error: "Not configured." }, { status: 503 });
+  if (!service) return NextResponse.json({ error: "Not configured." }, { status: 503 });
 
   const raw = await req.text();
+  let event: any;
+  try { event = JSON.parse(raw); } catch {
+    return NextResponse.json({ error: "Bad payload." }, { status: 400 });
+  }
+  const reference = String(event?.data?.reference || "");
+  const secret = secretForReference(reference);
+  if (!secret) return NextResponse.json({ error: "Payment account is not configured." }, { status: 503 });
   const expected = createHmac("sha512", secret).update(raw).digest("hex");
   const given = req.headers.get("x-paystack-signature") || "";
   const a = Buffer.from(expected);
@@ -31,15 +38,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
   }
 
-  let event: any;
-  try {
-    event = JSON.parse(raw);
-  } catch {
-    return NextResponse.json({ error: "Bad payload." }, { status: 400 });
-  }
   if (event?.event !== "charge.success") return NextResponse.json({ ok: true });
 
-  const reference = String(event?.data?.reference || "");
   try {
     // Re-verify with Paystack rather than trusting the payload alone.
     const txn = await verifyPaystackReference(reference);
@@ -57,7 +57,10 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Scratch card payment could not be recorded." }, { status: 503 });
       }
     } else if (PAYMENTS_ENABLED) {
-      if (reference.startsWith(`${REF_PREFIX.fees}-`)) await applySchoolFeePayment(service, txn);
+      if (reference.startsWith("GMF-")) {
+        const result = await applySchoolFeePayment(service, txn);
+        if (!result.ok) return NextResponse.json({ error: "School fee payment could not be recorded." }, { status: 503 });
+      }
       else if (reference.startsWith(`${REF_PREFIX.admission}-`)) await applyAdmissionPayment(service, txn);
     }
     return NextResponse.json({ ok: true });

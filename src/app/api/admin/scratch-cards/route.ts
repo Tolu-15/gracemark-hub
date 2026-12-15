@@ -1,3 +1,4 @@
+import { secretForReference } from "@/lib/paystackAccounts";
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiActor } from "@/lib/apiAuth";
 import { logAudit } from "@/lib/audit";
@@ -58,7 +59,7 @@ export async function GET(req: NextRequest) {
     history = history.or(filters.join(","));
   }
   const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
-  if (process.env.PAYSTACK_SECRET_KEY?.trim()) {
+  if (secretForReference("GMC-legacy")) {
     const { data: pending } = await service.from("scratch_card_purchases")
       .select("reference").eq("status", "pending").lt("created_at", hourAgo)
       .order("created_at", { ascending: false }).limit(50);

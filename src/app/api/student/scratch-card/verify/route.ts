@@ -1,3 +1,4 @@
+import { secretForReference } from "@/lib/paystackAccounts";
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiActor } from "@/lib/apiAuth";
 import { logAudit } from "@/lib/audit";
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest) {
     if (!previous) return NextResponse.json({ ok: false, error: "No scratch card order matches this reference." }, { status: 404 });
 
     let order = previous;
-    if ((previous.status === "pending" || previous.status === "failed") && process.env.PAYSTACK_SECRET_KEY?.trim()) {
+    if ((previous.status === "pending" || previous.status === "failed") && secretForReference(reference)) {
       await reconcileCardPurchase(service, reference, student.id);
       order = (await getPurchase()) ?? previous;
     }

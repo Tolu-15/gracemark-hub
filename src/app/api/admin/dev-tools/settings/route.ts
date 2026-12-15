@@ -1,3 +1,4 @@
+import { scratchCardSecret } from "@/lib/paystackAccounts";
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiActor, requireDeveloper } from "@/lib/apiAuth";
 import { logAudit } from "@/lib/audit";
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
     ok: true,
     card,
     maintenance,
-    paystackConfigured: Boolean(process.env.PAYSTACK_SECRET_KEY),
+    paystackConfigured: Boolean(scratchCardSecret()),
     // False until supabase/041_system_settings.sql has been applied: saving would fail.
     storeReady: !tableError,
   });

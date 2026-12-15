@@ -1,5 +1,6 @@
 import type { ScratchCardPaymentRecord } from "./financeServer";
-import { getAuthHeaders } from "./supabase/client";
+import { getAuthHeaders, supabase } from "./supabase/client";
+import type { FeeInvoice } from "./feeBalances";
 import { getAppSettings } from "./appSettings";
 
 export function formatCurrency(amount: number | string | null | undefined): string {
@@ -61,6 +62,24 @@ export async function getPaystackPublicKey(): Promise<string> {
     throw new Error("Online payment is not available right now. Please contact the school.");
   }
   return key;
+}
+
+/** Page through the entire ledger so older terms are still seen at larger schools. */
+export async function getInvoicesByStudent() {
+  const result = new Map<string, FeeInvoice[]>();
+  const pageSize = 500;
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase.from("payment_invoices")
+      .select("id, student_id, total_amount, amount_paid, status, fee_structures(class_id, term, academic_sessions(name))")
+      .order("id").range(from, from + pageSize - 1);
+    if (error) throw error;
+    for (const inv of data) {
+      const bills = result.get(inv.student_id) || [];
+      bills.push(inv);
+      result.set(inv.student_id, bills);
+    }
+    if (data.length < pageSize) return result;
+  }
 }
 
 /**
