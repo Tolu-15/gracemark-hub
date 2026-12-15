@@ -113,7 +113,9 @@ export async function buildStudentFinance(service: SupabaseClient, studentId: st
     const { data } = await service
       .from("payment_invoices").select("*").eq("enrollment_id", enrollment.id).eq("fee_structure_id", fee.id).limit(1).maybeSingle();
     invoice = data;
-    expectedFee = Math.max(0, expectedFee - Number(invoice?.discount_amount || 0));
+    expectedFee = Math.max(0, kobo(expectedFee) - kobo(invoice?.discount_amount || 0)) / 100;
+    // Do not turn settled credits into excess through a later schedule edit.
+    if (invoice && kobo(expectedFee) < kobo(invoice.amount_paid)) expectedFee = Number(invoice.total_amount);
 
     if (!invoice && expectedFee > 0) {
       const { data: created, error } = await service
@@ -144,7 +146,7 @@ export async function buildStudentFinance(service: SupabaseClient, studentId: st
         .from("payment_invoices").update({
           total_amount: expectedFee, due_date: fee.due_date || null,
           status: calculatePaymentStatus(expectedFee, Number(invoice.amount_paid || 0), fee.due_date),
-        }).eq("id", invoice.id);
+        }).eq("id", invoice.id).eq("amount_paid", invoice.amount_paid);
       // An approval may arrive between the read and this update. Never overwrite
       // its net charge using a reduction read before that approval.
       if (invoice.discount_amount !== undefined) sync = sync.eq("discount_amount", invoice.discount_amount);
@@ -211,9 +213,9 @@ export async function getStudentHistory(service: SupabaseClient, studentId: stri
     classes: { name: className },
   };
 
-  const [invoiceResult, scratchCards] = await Promise.all([
+  const [joinedInvoices, scratchCards] = await Promise.all([
     service.from("payment_invoices")
-      .select("*, fee_structures(term, academic_sessions(name)), payment_transactions(*)")
+      .select("*, fee_structures(term, academic_sessions(name)), payment_transactions(*, fee_allocations(excess, fee_refund_events(status,amount)), fee_payment_resolutions(kind,amount))")
       .eq("student_id", studentId)
       .order("issued_at", { ascending: false }),
     service.from("scratch_card_purchases")
@@ -222,6 +224,12 @@ export async function getStudentHistory(service: SupabaseClient, studentId: stri
       .eq("status", "success")
       .order("updated_at", { ascending: false }),
   ]);
+  // Keep old receipts readable during the PostgREST schema-cache refresh.
+  const invoiceResult = joinedInvoices.error?.code === "PGRST200"
+    ? await service.from("payment_invoices")
+      .select("*, fee_structures(term, academic_sessions(name)), payment_transactions(*)")
+      .eq("student_id", studentId).order("issued_at", { ascending: false })
+    : joinedInvoices;
   if (invoiceResult.error) throw invoiceResult.error;
   const rows = invoiceResult.data;
 
@@ -255,7 +263,16 @@ export async function getStudentHistory(service: SupabaseClient, studentId: stri
     const group = p.gateway_response?.fee_payment;
     const key = group?.reference || p.payment_reference || p.id;
     const existing = receipts.get(key);
-    const item = { session: p.payment_invoices.academic_session, term: p.payment_invoices.term, amount: p.amount };
+    const split = one(p.fee_allocations);
+    const resolution = one(p.fee_payment_resolutions);
+    const refunded = (split?.fee_refund_events || []).reduce(
+      (n: number, e: {status: string; amount: number}) => n + (e.status === "completed" ? kobo(e.amount) : 0),
+      resolution?.kind === "refund" ? kobo(resolution.amount) : 0
+    );
+    const item = {
+      excess: split?.excess || 0, refunded: refunded / 100,
+      session: p.payment_invoices.academic_session, term: p.payment_invoices.term, amount: p.amount,
+    };
     if (existing) {
       existing.allocations.push(item);
       existing.amount = (kobo(existing.amount) + kobo(p.amount)) / 100;
