@@ -288,6 +288,12 @@ function schoolFees(t: import("node:test").TestContext) {
     id: "first", student_id: "pupil", status: "partially_paid", total_amount: 50000, amount_paid: 30000,
     fee_structures: { term: "term1", academic_sessions: { name: "2026/2027" } }, payment_transactions: [],
   });
+  // The database billing trigger has already issued the current-term invoice.
+  tables.payment_invoices.push({
+    id: "second", enrollment_id: "enr", student_id: "pupil", fee_structure_id: "fee2",
+    status: "issued", total_amount: 60000, amount_paid: 0, payment_transactions: [],
+    fee_structures: { term: "term2", academic_sessions: { name: "2026/2027" } },
+  });
   return tables;
 }
 
@@ -375,6 +381,7 @@ test("student fees show the selected class's custom items and deadline alongside
   const items = [{ name: "Books and materials", amount: 18000 }, { name: "Bus service", amount: 42000 }];
   tables.fee_structures[0].fee_items = items;
   tables.fee_structures[0].due_date = "2027-01-15";
+  tables.payment_invoices[1].due_date = "2027-01-15";
   tables.fee_structures.push({
     id: "other-fee", class_id: "B", academic_session_id: "now-id", term: "term2",
     total_amount: 99999, fee_items: [{ name: "Different class fee", amount: 99999 }],
@@ -390,6 +397,10 @@ test("student fees show the selected class's custom items and deadline alongside
   tables.fee_structures[0].fee_items = [{ name: "Books and materials", amount: 18000 }];
   tables.fee_structures[0].total_amount = 18000;
   tables.fee_structures[0].due_date = "2027-01-30";
+  // Simulate the database schedule-update trigger, not a write during GET.
+  invoice.total_amount = 18000;
+  invoice.due_date = "2027-01-30";
+  invoice.status = "partially_paid";
   const after = await financeService.buildStudentFinance(service, "pupil");
   assert.equal(after?.invoice?.due_date, "2027-01-30");
   assert.equal(after?.currentTermAmount, 18000);
@@ -407,6 +418,7 @@ test("approved fee reductions survive invoice refreshes and class fee edits", as
   invoice.total_amount = 50000;
   assert.equal((await financeService.buildStudentFinance(service, "pupil"))?.currentTermAmount, 50000);
   tables.fee_structures[0].total_amount = 65000;
+  invoice.total_amount = 55000;
   assert.equal((await financeService.buildStudentFinance(service, "pupil"))?.currentTermAmount, 55000);
   invoice.discount_amount = 65000;
   invoice.total_amount = 0;
@@ -415,6 +427,15 @@ test("approved fee reductions survive invoice refreshes and class fee edits", as
   const sponsored = await financeService.buildStudentFinance(service, "pupil");
   assert.equal(sponsored?.outstandingBalance, 0);
   assert.equal(sponsored?.statusCode, "paid");
+});
+
+test("reading student finance does not issue missing invoices", async t => {
+  const tables = schoolFees(t);
+  tables.payment_invoices.pop();
+  const service = db.getServiceClient()!;
+  const before = JSON.stringify(tables.payment_invoices);
+  await financeService.buildStudentFinance(service, "pupil");
+  assert.equal(JSON.stringify(tables.payment_invoices), before);
 });
 
 test("fee adjustment approval rejects students", async t => {
