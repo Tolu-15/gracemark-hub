@@ -1,0 +1,147 @@
+.fee-books {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  font-size: 13px;
+  color: #1e293b;
+  font-variant-numeric: tabular-nums;
+}
+.fee-books h2 {
+  font-weight: 700;
+  font-size: 16px;
+}
+.book-panel {
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  min-width: 0;
+  overflow: hidden;
+}
+.book-tools {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+section.book-panel > .book-tools {
+  padding: 12px;
+  align-items: center;
+}
+.book-tools label {
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+  text-transform: capitalize;
+  color: #475569;
+  font-weight: 600;
+  font-size: 12px;
+}
+.book-tools :is(input, select, button),
+.fee-books td button,
+.fee-books dialog button {
+  border: 1px solid #cbd5e1;
+  padding: 7px 10px;
+  border-radius: 8px;
+  max-width: 100%;
+  min-width: 0;
+  font-weight: 500;
+}
+.book-tools :is(select, input) {
+  background: white;
+  color: #0f172a;
+}
+.fee-books button:not(:disabled):hover,
+.fee-books button[aria-pressed="true"] {
+  background: #0f172a;
+  color: white;
+}
+.fee-books button:disabled {
+  opacity: 0.45;
+}
+.book-scroll {
+  overflow: auto;
+  max-height: 65vh;
+}
+.book-scroll table {
+  width: 100%;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 12px;
+}
+.book-scroll :is(th, td) {
+  border-bottom: 1px solid #e2e8f0;
+  padding: 9px 12px;
+}
+.book-scroll th,
+.book-scroll tfoot {
+  background: #f1f5f9;
+  font-weight: 700;
+}
+.book-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.book-scroll tr:hover {
+  background: #f8fafc;
+}
+.book-scroll td button.book-ref {
+  max-width: 17ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: none;
+  padding: 0;
+  text-decoration: underline dotted;
+}
+.book-badge {
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: #fef3c7;
+  color: #854d0e;
+}
+.book-badge:is(
+  [data-state="success"],
+  [data-state="completed"],
+  [data-state="paid"]
+) {
+  color: #047857;
+  background: #d1fae5;
+}
+.book-badge:is([data-state="failed"], [data-state="Failed"]) {
+  color: #9f1239;
+  background: #ffe4e6;
+}
+@media print {
+  @page {
+    size: landscape;
+    margin: 8mm;
+  }
+  body:has(.fee-books) :is(aside, nav, .print\:hidden) {
+    display: none !important;
+  }
+  body:has(.fee-books) :is(main, .fee-books, .book-panel, .book-scroll) {
+    overflow: visible !important;
+    max-height: none !important;
+    container-type: normal;
+  }
+  .book-scroll table {
+    white-space: normal;
+    font-size: 8pt;
+    table-layout: fixed;
+    overflow-wrap: anywhere;
+  }
+  .book-scroll :is(td, th) {
+    padding: 3px;
+    position: static;
+  }
+  .book-scroll td button.book-ref {
+    max-width: none;
+    overflow: visible;
+    white-space: normal;
+  }
+  .book-scroll tbody tr {
+    display: table-row !important;
+    break-inside: avoid;
+  }
+}

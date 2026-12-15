@@ -57,6 +57,19 @@ async function main() {
         }
         if (url.pathname === "/auth/v1/user") return json(user);
         if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/api/auth/check-device") return json({ trusted: role === "admin" });
+        if (url.pathname === "/api/admin/finance/books" && role === "admin") {
+          const issued = "2026-01-01T12:00:00Z";
+          return json({
+            students: [{ id: student.id, name: student.name, admission: student.admissionNo }],
+            bills: [{ id: "bill", student_id: student.id, invoice_number: "INV-1", issued_at: issued, status: "paid",
+              total_amount: 200, amount_paid: 200, discount_amount: 0, term: "term1", session: "2025/2026", class: student.className }],
+            payments: [100, 100, 50].map((amount, i) => ({ id: String(i), invoice_id: "bill", paid_at: issued,
+              payment_reference: "GMF-SCHOOL-" + "fixture-".repeat(6) + i, receipt_number: "REC-" + i,
+              gateway: "paystack", status: "success", amount, excess: i === 2 ? 50 : 0 })),
+            adjustments: [], refunds: [], legacy: [], checkouts: [],
+          });
+        }
         if (url.pathname === "/api/auth/sync-profile") return json({ ok: true, profile: { id: uid, auth_id: uid, role, status: "active" } });
         if (url.pathname === "/api/student/scratch-card/redeem") {
           if (route.request().postDataJSON().pin !== "ABCD-EFGH-JKMN") return json({ ok: false, error: "Wrong PIN" });
@@ -65,7 +78,12 @@ async function main() {
         }
         if (url.pathname === "/api/student/scratch-card/verify") {
           assert.equal(route.request().postDataJSON().reference, "FIXTURE-REF");
-          return ++verified === 1 ? json({ ok: false, error: "Payment is pending" }) : json({ ok: true, status: "success" });
+          return ++verified === 1 ? json({ ok: false, error: "Payment is pending" }) : json({
+            ok: true, status: "received", receipt: {
+              student: student.name, reference: "FIXTURE-REF", amount: 1000,
+              session: "Fixture", term: "First Term", paidAt: "2026-01-01T12:00:00Z",
+            },
+          });
         }
         if (url.pathname === "/api/student/report") return json({ ok: true, student, session: "Fixture", term: "term1",
           sessions: ["Fixture"], reports: { PR1: pr, PR2: null, PR3: null, TR: null }, availableTerms: { term1: ["PR1"] }, tr: { published: true, card, price: 1000 } });
@@ -107,7 +125,7 @@ async function main() {
           await page.locator("#scratch-pin").fill("abcd-efgh-jkmn");
           await page.getByRole("button", { name: "Activate", exact: true }).click();
           await page.getByRole("button", { name: "View terminal result" }).waitFor();
-          await page.getByRole("button", { name: /PR 1/ }).click();
+          await page.getByRole("tab", { name: /PR 1/ }).click();
           await page.getByText("Fixture Student", { exact: false }).first().waitFor({ timeout: 5000 });
           await page.emulateMedia({ media: "print" });
           assert.ok((await page.pdf({ format: "A4" })).length > 1000);

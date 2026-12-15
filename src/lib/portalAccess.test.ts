@@ -50,6 +50,10 @@ function fixture(t: import("node:test").TestContext, role: string) {
     data: { user: token === "fixture" ? { id: "viewer", email: "student@example.test", user_metadata: { role: "admin" } } : null },
   }) },
     async rpc(name: string, args: { p_records: unknown[] }) {
+      if (name === "record_fee_refund") {
+        writes.push({ table: name, value: args });
+        return { error: null };
+      }
       if (name === "set_current_school_days") {
         writes.push({ table: "school_days", value: args });
         return { error: null };
@@ -779,3 +783,103 @@ test("school days can be edited without advancing the term", async t => {
   assert.deepEqual(writes, [{ table: "school_days", value: { p_session: "now", p_term: "term1", p_days: 92 } }]);
 });
 
+
+test("finance books reject students and restricted administrator writes", async t => {
+  const books = await import("../app/api/admin/finance/books/route");
+  const { tables } = fixture(t, "student");
+  const path = "/api/admin/finance/books";
+  assert.equal((await books.GET(request(path))).status, 403);
+  Object.assign(tables.users[0], { role: "admin", is_restricted_admin: true });
+  assert.equal((await books.POST(request(path, { action: "refund" }))).status, 403);
+});
+
+test("signed school webhook recovers interrupted checkout and races a callback without duplicating receipts", async t => {
+  const { createHmac } = await import("node:crypto");
+  const { POST: webhook } = await import("../app/api/paystack/webhook/route");
+  const features = await import("./features");
+  const prior = process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY;
+  const enabled = features.PAYMENTS_ENABLED;
+  const secret = "sk_test_school_fixture";
+  process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY = secret;
+  Object.assign(features, { PAYMENTS_ENABLED: true });
+  t.after(() => {
+    Object.assign(features, { PAYMENTS_ENABLED: enabled });
+    if (prior === undefined) delete process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY;
+    else process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY = prior;
+  });
+  const tables = schoolFees(t);
+  const service = db.getServiceClient()!;
+  const invoice = (await financeService.buildStudentFinance(service, "pupil"))!.invoice!;
+  const txn = { reference: "GMF-SCHOOL-closed", domain: "test", status: "success", currency: "NGN", requested_amount: 10000, amount: 10253, fees: 253 };
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), "https://api.paystack.co/transaction/verify/" + txn.reference);
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer " + secret);
+    return Response.json({ status: true, data: txn });
+  });
+  const deliver = () => {
+    const body = JSON.stringify({ event: "charge.success", data: { reference: txn.reference } });
+    return webhook(new NextRequest("http://localhost/api/paystack/webhook", {method:"POST",body,headers:{"x-paystack-signature":createHmac("sha512",secret).update(body).digest("hex")}}));
+  };
+  for (const reference of ["GMF-SCHOOL-closed", "GMF-SCHOOL-race"]) {
+    txn.reference = reference;
+    tables.school_fee_checkouts.push({ reference, invoice_id: invoice.id, student_id: "pupil", amount_kobo: 10000, mode: "test" });
+    const [a,b,c] = await Promise.all([deliver(),deliver(),reference.endsWith("race") ? financeService.applySchoolFeePayment(service,txn) : null]);
+    assert.equal(a.status,200);
+    assert.equal(b.status,200);
+    if (c) assert.equal(c.ok,true);
+    assert.equal((await deliver()).status,200);
+  }
+  assert.deepEqual(tables.payment_transactions.map(p=>p.amount),[100,100]);
+});
+
+test("admin comparison and refund confirmation use only school Paystack GETs and match principal", async t => {
+  const books = await import("../app/api/admin/finance/books/route");
+  const { tables, writes } = fixture(t, "admin");
+  const path = "/api/admin/finance/books";
+  const previous = process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY;
+  process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY = "sk_test_school";
+  t.after(() => {
+    if (previous === undefined) delete process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY;
+    else process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY = previous;
+  });
+  const reference = "GMF-SCHOOL-example";
+  tables.payment_transactions.push({id:"tx",gateway:"paystack",payment_reference:reference,status:"success",amount:100});
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    assert.equal(init?.method || "GET","GET");
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer sk_test_school");
+    if (url.pathname === "/transaction") {
+      return Response.json({status:true,meta:{pageCount:1},data:[reference,"GMF-SCHOOL-lost","GMC-CARD-ignored"].map(ref=>({
+        reference:ref,amount:10253,requested_amount:10000,currency:"NGN",status:"success",paid_at:"2026-01-05T08:00:00Z"
+      }))});
+    }
+    assert.equal(url.pathname,"/refund/123");
+    return Response.json({status:true,data:{id:123,amount:5000,currency:"NGN",status:"processed",transaction:{reference}}});
+  });
+  const result = await books.GET(request(path+"?scan=1"));
+  assert.deepEqual((await result.json()).rows.map((r:{Reference:string})=>r.Reference),["GMF-SCHOOL-lost"]);
+  const event = {action:"refund",method:"paystack",id:"tx",amount:5000,expected:10000,reference:"123",status:"pending",reason:"Test"};
+  assert.equal((await books.POST(request(path,{...event,amount:5001}))).status,409);
+  assert.equal(writes.length,0);
+  assert.equal((await books.POST(request(path,event))).status,200);
+  assert.deepEqual(writes[0].value,{p_tx:"tx",p_reference:"123",p_method:"paystack",p_status:"completed",p_amount:50,p_expected:100,p_reason:"Test",p_actor:"profile"});
+});
+
+test("a confirmed portal-only refund test leaves the payer receipt unchanged", async t => {
+  const tables = schoolFees(t);
+  const invoice = tables.payment_invoices[0];
+  const entry = {
+    id: "receipt", amount: 100, status: "success", payment_reference: "GMF-SCHOOL-fixture",
+    paid_at: "2026-01-01T00:00:00Z", gateway: "paystack",
+    fee_allocations: { excess: 0, legacy_test_confirmed_at: "2026-01-02T00:00:00Z" },
+    fee_payment_resolutions: { kind: "refund", amount: 50 },
+  };
+  invoice.payment_transactions = [entry];
+  const read = () => financeService.getStudentHistory(db.getServiceClient()!, "pupil");
+  const history = await read();
+  assert.equal(history.payments[0].amount, 100);
+  assert.equal(history.payments[0].allocations[0].refunded, 0);
+  assert.equal(history.payments[0].fee_payment_resolutions, null);
+  invoice.payment_transactions = [{ ...entry, fee_allocations: { excess: 50 } }];
+  assert.equal((await read()).payments[0].allocations[0].refunded, 50);
+});

@@ -32,9 +32,6 @@ export default function AdminDashboardPage() {
     classesCount: 0,
     teachersCount: 0,
     lockedCount: 0,
-    totalExpected: 0,
-    totalCollected: 0,
-    totalOutstanding: 0,
   });
 
   const [statsLoading, setStatsLoading] = useState(true);
@@ -43,27 +40,18 @@ export default function AdminDashboardPage() {
   async function loadData() {
     try {
       // 1. Stats
-      const [studentsRes, classesRes, teachersRes, lockedRes, invoicesRes] = await Promise.all([
+      const [studentsRes, classesRes, teachersRes, lockedRes] = await Promise.all([
         supabase.from("students").select("id", { count: "exact", head: true }),
         supabase.from("classes").select("id", { count: "exact", head: true }),
         supabase.from("users").select("id", { count: "exact", head: true }).eq("role", "teacher"),
         supabase.from("students").select("id", { count: "exact", head: true }).eq("portal_access_status", "locked"),
-        supabase.from("payment_invoices").select("total_amount, amount_paid"),
       ]);
-
-      const invs = invoicesRes.data || [];
-      const exp = invs.reduce((sum: number, i: any) => sum + Number(i.total_amount || 0), 0);
-      const coll = invs.reduce((sum: number, i: any) => sum + Number(i.amount_paid || 0), 0);
-      const out = Math.max(0, exp - coll);
 
       setStats({
         studentsCount: studentsRes.count ?? 0,
         classesCount: classesRes.count ?? 0,
         teachersCount: teachersRes.count ?? 0,
         lockedCount: lockedRes.count ?? 0,
-        totalExpected: exp,
-        totalCollected: coll,
-        totalOutstanding: out,
       });
       setStatsLoading(false);
 
@@ -185,41 +173,9 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Financial Health Summary Banner */}
-      {/* <div className="text-white p-6 rounded-2xl shadow-md" style={{ backgroundColor: "#071120" }}>
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-          <div>
-            <h3 className="text-lg font-bold">Tuition Revenue &amp; Collections</h3>
-            <p className="text-xs text-slate-400 mt-0.5">Aggregated school fees across all classes</p>
-          </div>
-          <Link
-            href="/admin/finance/reports"
-            className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white rounded-lg transition"
-          >
-            View Detailed Reports →
-          </Link>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pt-2 border-t border-slate-800">
-          <div>
-            <div className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Total Invoiced</div>
-            <div className="text-2xl font-bold text-slate-100 mt-1">
-              <SkeletonValue loading={statsLoading} dark className="h-7 w-36">₦{stats.totalExpected.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</SkeletonValue>
-            </div>
-          </div>
-          <div>
-            <div className="text-xs uppercase tracking-wider text-emerald-400 font-semibold">Total Collected</div>
-            <div className="text-2xl font-bold text-emerald-400 mt-1">
-              <SkeletonValue loading={statsLoading} dark className="h-7 w-36">₦{stats.totalCollected.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</SkeletonValue>
-            </div>
-          </div>
-          <div>
-            <div className="text-xs uppercase tracking-wider text-amber-400 font-semibold">Total Outstanding</div>
-            <div className="text-2xl font-bold text-amber-400 mt-1">
-              <SkeletonValue loading={statsLoading} dark className="h-7 w-36">₦{stats.totalOutstanding.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</SkeletonValue>
-            </div>
-          </div>
-        </div>
-      </div> */}
+      {!restricted && <Link className="inline-block text-sm font-semibold text-blue-900 underline" href="/admin/finance/overview">
+        Financial Overview →
+      </Link>}
 
       <section><h3 className="font-bold">Academic period</h3><p>{period || "Academic period unavailable"}</p>
         {!restricted && <Link className="underline" href="/admin/term-setup">Academic Setup</Link>}

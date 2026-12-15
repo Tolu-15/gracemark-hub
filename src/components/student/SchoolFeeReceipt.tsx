@@ -85,10 +85,12 @@ export default function SchoolFeeReceipt({ receipt }: { receipt: any }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {receipt.allocations.map((part: { session: string; term: string; amount: number }, i: number) => (
+                {receipt.allocations.map((part: { session: string; term: string; amount: number; excess?: number; refunded?: number }, i: number) => (
                   <tr key={i}>
                     <td className="p-3 text-slate-800">
                       School fees · {part.term} · {part.session}
+                      {!!part.excess && <small className="block">Includes unallocated excess of {formatCurrency(part.excess)}</small>}
+                      {!!part.refunded && <small className="block">Subsequently refunded {formatCurrency(part.refunded)}</small>}
                       <span className="block text-[10px] text-slate-500 capitalize">{receipt.channel}</span>
                     </td>
                     <td className="p-3 text-right font-mono font-bold text-slate-900 text-sm">
