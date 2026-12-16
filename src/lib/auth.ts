@@ -1,3 +1,4 @@
+import { resetGuardianEmailPrompt } from "./guardianEmail";
 import { supabase } from "./supabase/client";
 import { UserProfile, UserRole } from "@/types/database";
 
@@ -7,6 +8,7 @@ export async function signInWithEmail(email: string, password: string) {
     password,
   });
   if (error) throw error;
+  if (data.user) resetGuardianEmailPrompt(data.user.id);
   return data;
 }
 

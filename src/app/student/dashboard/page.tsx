@@ -1,5 +1,6 @@
 "use client";
 
+import { guardianPromptDismissed, dismissGuardianEmailPrompt } from "@/lib/guardianEmail";
 import { SeasonalText } from "@/components/shared/ChristmasTrim";
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
@@ -53,6 +54,7 @@ export default function StudentDashboardPage() {
 
   // Guardian email prompt — nudges the student to add a parent/guardian
   // email (used for result-publish notifications) if none is on file yet.
+  const [guardianPromptUser, setGuardianPromptUser] = useState("");
   const [showGuardianPrompt, setShowGuardianPrompt] = useState(false);
   const [guardianEmailInput, setGuardianEmailInput] = useState("");
   const [guardianSaving, setGuardianSaving] = useState(false);
@@ -79,8 +81,9 @@ export default function StudentDashboardPage() {
 
       if (std) {
         setStudent(std as any);
+        setGuardianPromptUser(user.id);
         if (!std.guardian_email) {
-          const dismissed = typeof window !== "undefined" && localStorage.getItem(`gma_guardian_email_dismissed_${std.id}`);
+          const dismissed = guardianPromptDismissed(user.id);
           if (!dismissed) setShowGuardianPrompt(true);
         }
       }
@@ -185,9 +188,7 @@ export default function StudentDashboardPage() {
   };
 
   function dismissGuardianPrompt() {
-    if (student?.id && typeof window !== "undefined") {
-      localStorage.setItem(`gma_guardian_email_dismissed_${student.id}`, "1");
-    }
+    if (guardianPromptUser) dismissGuardianEmailPrompt(guardianPromptUser);
     setShowGuardianPrompt(false);
   }
 
