@@ -299,3 +299,16 @@ test("a small real payment on a large invoice stays measurable", () => {
   assert.ok(books(d).progress.collectionRate! < 0.01);
   assert.equal(books(d).totals.Outstanding, 1259140000);
 });
+
+ test("Period receivables include prior outstanding balances without duplicating billed totals", () => {
+  const data = fixture();
+  data.bills[0].total_amount = 600;
+  data.bills[0].amount_paid = 200;
+  data.bills.push({ ...bill, id: "next", invoice_number: "next", term: "term2", total_amount: 1000, amount_paid: 100 });
+  const m = books(data, { Session: "2025/2026", Term: "Second Term" });
+  assert.deepEqual(m.receivables, { broughtForward: 40000, currentBilled: 100000, currentPaid: 10000, totalPayable: 140000, outstanding: 130000 });
+  assert.equal(m.totals.Billed, 100000);
+  assert.equal(books(data).receivables, null);
+  assert.deepEqual(books(data, { Session: "2025/2026", Term: "Second Term", Method: "manual" }).receivables, m.receivables);
+  assert.equal(books(data, { Session: "2025/2026", Term: "First Term" }).receivables?.broughtForward, 0);
+});

@@ -35,6 +35,7 @@ export default function StudentDashboardPage() {
   const [session, setSession] = useState("");
   const [sessionsList, setSessionsList] = useState<string[]>([]);
   const [term, setTerm] = useState("term1");
+  const [feeSummaryLoaded, setFeeSummaryLoaded] = useState(false);
   const [feeSummary, setFeeSummary] = useState<FeeSummary>({
     outstandingBalance: 0,
     balanceBroughtForward: 0,
@@ -108,6 +109,7 @@ export default function StudentDashboardPage() {
               balanceBroughtForward: fin.balanceBroughtForward,
               status: formatPaymentStatus(fin.status) as any,
             });
+            setFeeSummaryLoaded(true);
           }
         } catch (e) {
           console.warn("Fee fetch error:", e);
@@ -295,9 +297,9 @@ export default function StudentDashboardPage() {
                 {formatCurrency(feeSummary.outstandingBalance)}
               </div>
               <span className="text-[11px] text-slate-400 block mt-0.5">Outstanding Balance</span>
-              {feeSummary.balanceBroughtForward > 0 && (
+              {feeSummaryLoaded && (
                 <span className="text-xs text-amber-200 block mt-1">
-                  Includes {formatCurrency(feeSummary.balanceBroughtForward)} brought forward
+                  Balance brought forward: {formatCurrency(feeSummary.balanceBroughtForward)}
                 </span>
               )}
             </div>

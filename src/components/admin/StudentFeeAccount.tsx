@@ -11,6 +11,7 @@ export default function StudentFeeAccount({ student, onClose, onChanged }: Props
   const dialog = useRef<HTMLDialogElement>(null);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
+  const [summary, setSummary] = useState<{session: string; termName: string; balanceBroughtForward: number; currentTermAmount: number; totalAmount: number; amountPaid: number; outstandingBalance: number} | null>(null);
   const [adjustments, setAdjustments] = useState<any[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [error, setError] = useState("");
@@ -28,17 +29,23 @@ export default function StudentFeeAccount({ student, onClose, onChanged }: Props
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
+    setSummary(null);
     try {
       const headers = await getAuthHeaders();
-      const [historyRes, adjustmentRes] = await Promise.all([
+      const [historyRes, adjustmentRes, summaryRes] = await Promise.all([
         fetch(`/api/student/finance?student_id=${encodeURIComponent(student.id)}&history=1`, { headers, cache: "no-store" }),
         fetch(`/api/admin/finance/adjustments?student_id=${encodeURIComponent(student.id)}`, { headers, cache: "no-store" }),
+        fetch(`/api/student/finance?student_id=${encodeURIComponent(student.id)}`, { headers, cache: "no-store" }).catch(() => null),
       ]);
       const history = await historyRes.json();
       if (!historyRes.ok || !history.ok) throw new Error(history.error || "Could not load the student account.");
       setInvoices(history.invoices || []);
       setPayments(history.payments || []);
       setLoaded(true);
+      if (summaryRes?.ok) {
+        const current = await summaryRes.json().catch(() => null);
+        if (current?.ok && current.finance) setSummary(current.finance);
+      }
       const changes = await adjustmentRes.json();
       setHistoryError(adjustmentRes.ok ? "" : changes.error || "Adjustment history unavailable.");
       setAdjustments(adjustmentRes.ok ? changes.rows : []);
@@ -83,6 +90,16 @@ export default function StudentFeeAccount({ student, onClose, onChanged }: Props
       {error && <p role="alert" className="text-red-700">{error} <button onClick={load} className="underline">Retry</button></p>}
       {message && <p role="status" className="text-emerald-700">{message}</p>}
       {!loading && loaded && <>
+        {summary ? <section className="rounded-lg border bg-slate-50 p-4">
+          <h3 className="font-bold mb-2">{summary.session} · {summary.termName}</h3>
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
+            <div><dt>Balance brought forward</dt><dd className="font-bold text-amber-900">{money(summary.balanceBroughtForward)}</dd></div>
+            <div><dt>Current term fees</dt><dd className="font-bold">{money(summary.currentTermAmount)}</dd></div>
+            <div><dt>Total payable</dt><dd className="font-bold">{money(summary.totalAmount)}</dd></div>
+            <div><dt>Paid towards this term</dt><dd className="font-bold">{money(summary.amountPaid)}</dd></div>
+            <div><dt>Outstanding through this term</dt><dd className="font-bold">{money(summary.outstandingBalance)}</dd></div>
+          </dl>
+        </section> : <p className="text-sm text-slate-600">Current-period balance brought forward unavailable.</p>}
         <p className="font-semibold">Outstanding across issued bills: {money(outstanding)}</p>
         <section><h3 className="font-bold mb-2">Bills and balances</h3>
           <div className="overflow-x-auto"><table className="w-full text-sm text-left">

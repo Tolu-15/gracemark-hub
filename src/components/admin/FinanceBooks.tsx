@@ -308,11 +308,24 @@ function CollectionOverview({
   model: ReturnType<typeof books>;
   period?: Books["period"];
 }) {
-  const { progress, classes, totals, gaps, coverageAvailable } = model;
+  const { progress, classes, totals, gaps, coverageAvailable, receivables } = model;
   const [expanded, expand] = useState<string>();
   const active = classes.find((c) => c.name === expanded);
   return (
     <>
+      <section className="book-panel" aria-label="Period receivables">
+        <div className="collection-heading">
+          <h2>Fees and balance brought forward</h2>
+          <p>Current unpaid prior-term balances and selected term fees. Date and payment method filters apply to cash-flow reports, not these receivables. Class filters include earlier bills of students identified in the selected class and period.</p>
+        </div>
+        {receivables ? <dl className="collection-metrics">
+          <div><dt>Balance brought forward</dt><dd>{money(receivables.broughtForward)}</dd></div>
+          <div><dt>Current term fees</dt><dd>{money(receivables.currentBilled)}</dd></div>
+          <div><dt>Total payable</dt><dd>{money(receivables.totalPayable)}</dd></div>
+          <div><dt>Paid towards this term</dt><dd>{money(receivables.currentPaid)}</dd></div>
+          <div><dt>Total outstanding through this term</dt><dd>{money(receivables.outstanding)}</dd></div>
+        </dl> : <p className="p-4 text-sm text-slate-600">Select one session and term to view balance brought forward.</p>}
+      </section>
       <section className="collection-summary" aria-label="School fees">
         <div className="collection-primary">
           <div>
