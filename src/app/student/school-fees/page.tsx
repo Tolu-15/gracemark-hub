@@ -262,10 +262,18 @@ export default function StudentSchoolFeesPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+              <div className="bg-amber-50/60 p-4 rounded-xl border border-amber-100">
+                <span className="text-xs font-semibold text-amber-800 uppercase tracking-wider">Balance brought forward</span>
+                <p className="text-2xl font-extrabold text-amber-900 mt-1">{formatCurrency(financeData.balanceBroughtForward)}</p>
+              </div>
+              <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Current term fees</span>
+                <p className="text-2xl font-extrabold text-slate-900 mt-1">{formatCurrency(financeData.currentTermAmount)}</p>
+              </div>
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  {financeData.balanceBroughtForward > 0 ? "Total including arrears" : "Total fees"}
+                  Total payable
                 </span>
                 <p className="text-2xl font-extrabold text-slate-900 mt-1">
                   {formatCurrency(financeData?.totalAmount)}
@@ -296,8 +304,7 @@ export default function StudentSchoolFeesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {financeData.balanceBroughtForward > 0 && (
-                    <tr className="bg-amber-50 text-amber-950">
+                  <tr className="bg-amber-50 text-amber-950">
                       <td className="px-5 py-3 font-bold">
                         Balance brought forward
                         {financeData.previousBalances.map((item: {session: string; term: string; balance: number}, i: number) => (
@@ -311,7 +318,6 @@ export default function StudentSchoolFeesPage() {
                         {formatCurrency(financeData.balanceBroughtForward)}
                       </td>
                     </tr>
-                  )}
                   {fee?.fee_items.map((item: FeeItem, index: number) => (
                     <tr key={index}>
                       <td className="px-5 py-3 font-medium text-slate-800">{item.name}</td>
@@ -326,12 +332,10 @@ export default function StudentSchoolFeesPage() {
                     <td className="px-5 py-3">{financeData.termName} fees only</td>
                     <td className="px-5 py-3 text-right font-mono">{formatCurrency(financeData.currentTermAmount)}</td>
                   </tr>
-                  {financeData.balanceBroughtForward > 0 && (
-                    <tr className="font-bold text-slate-950">
+                  <tr className="font-bold text-slate-950">
                       <td className="px-5 py-3">Total including balance brought forward</td>
                       <td className="px-5 py-3 text-right font-mono">{formatCurrency(financeData.totalAmount)}</td>
                     </tr>
-                  )}
                 </tbody>
               </table>
             </div>
