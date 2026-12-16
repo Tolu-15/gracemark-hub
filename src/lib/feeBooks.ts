@@ -520,6 +520,29 @@ export function books(data: Books, f: Filters = {}) {
       selected.filter((r) => r.Source === "Online"),
       "Received",
     );
+  // Carry-forward is a live receivable from earlier issued invoices, not a new
+  // invoice or a cash-flow metric. Only a single selected period is meaningful.
+  const termIndex = Object.values(TERM_NAMES).indexOf(f.Term || "");
+  const periodKey = (session: string, term: string) => session + "/" + Object.values(TERM_NAMES).indexOf(term);
+  const through = f.Session && termIndex >= 0 ? periodKey(f.Session, f.Term!) : null;
+  const currentBills = through ? bills.filter(b => matches(b)) : [];
+  // Include current-period unbilled students in the class cohort where available.
+  const cohort = new Set(currentBills.map(b => String(b.student)));
+  if (coverageAvailable) for (const g of data.unbilled || []) {
+    if ((!f.Class || g.class === f.Class) && (!f.student || g.student_id === f.student)) cohort.add(g.student_id);
+  }
+  const priorBills = through ? bills.filter(b =>
+    (!f.student || b.student === f.student) &&
+    (!f.Class || cohort.has(String(b.student))) &&
+    periodKey(String(b.Session), String(b.Term)) < through
+  ) : [];
+  const receivables = through ? {
+    broughtForward: sum(priorBills, "Outstanding"),
+    currentBilled: sum(currentBills, "Billed"),
+    currentPaid: sum(currentBills, "Paid"),
+    totalPayable: sum(priorBills, "Outstanding") + sum(currentBills, "Billed"),
+    outstanding: sum(priorBills, "Outstanding") + sum(currentBills, "Outstanding"),
+  } : null;
   const totals: Row = {
     Billed: sum(issued, "Billed"),
     Gross: gross,
@@ -579,6 +602,7 @@ export function books(data: Books, f: Filters = {}) {
     statement.push({ ...r, Balance: balance });
   }
   return {
+    receivables,
     progress,
     classes,
     coverageAvailable,
