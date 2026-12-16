@@ -2,7 +2,7 @@
 
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import React, { useState, useEffect, useCallback } from "react";
-import { supabase } from "@/lib/supabase/client";
+import { supabase, getAuthHeaders } from "@/lib/supabase/client";
 import { getAppSettings } from "@/lib/appSettings";
 import { getAcademicSessions } from "@/lib/academicSessions";
 import { readFeeItems, validateFeeItems, feeItemsTotal, type FeeItem } from "@/lib/feeItems";
@@ -51,6 +51,8 @@ export default function AdminFinanceFeesPage() {
   const [loadError, setLoadError] = useState("");
   const [activePeriod, setActivePeriod] = useState({ session: "", term: "term1" });
   const [saving, setSaving] = useState(false);
+  const [developer, setDeveloper] = useState(false);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -92,6 +94,16 @@ export default function AdminFinanceFeesPage() {
   }, []);
 
   useEffect(() => scheduleInitialLoad(loadData), [loadData]);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data: profile } = await supabase.from("users").select("is_developer, role, is_restricted_admin").eq("auth_id", user.id).maybeSingle();
+      if (active) setDeveloper(profile?.is_developer === true && profile?.role === "admin" && profile?.is_restricted_admin !== true);
+    })();
+    return () => { active = false; };
+  }, []);
 
   function handleOpenModal(fee?: FeeStructure) {
     if (fee) {
@@ -175,6 +187,27 @@ export default function AdminFinanceFeesPage() {
       loadData();
     } catch (err: any) {
       alert("Failed to delete: " + err.message);
+    }
+  }
+
+  async function handleForceDeleteFee(fee: FeeStructure) {
+    if (deleting) return;
+    const confirmation = window.prompt("Archive and remove this test fee, invoices and receipts from the portal? This will NOT refund live payments. Type FORCE DELETE to continue.");
+    if (confirmation !== "FORCE DELETE") return;
+    setDeleting(fee.id);
+    try {
+      const res = await fetch("/api/admin/dev-tools/force-delete-fee", {
+        method: "POST",
+        headers: { ...(await getAuthHeaders()), "Content-Type": "application/json" },
+        body: JSON.stringify({ feeId: fee.id, confirm: confirmation }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(json.error || "Force deletion failed.");
+      await loadData();
+    } catch (err: any) {
+      alert("Force delete failed: " + err.message);
+    } finally {
+      setDeleting(null);
     }
   }
 
@@ -320,6 +353,16 @@ export default function AdminFinanceFeesPage() {
                       >
                         Delete
                       </button>
+                      {developer && ["zz class", "zz test class"].includes((fee.classes?.name || "").trim().toLowerCase()) && (
+                        <button
+                          type="button"
+                          disabled={deleting !== null}
+                          onClick={() => handleForceDeleteFee(fee)}
+                          className="text-rose-700 hover:text-rose-900 font-bold disabled:opacity-50"
+                        >
+                          {deleting === fee.id ? "Deleting…" : "Force Delete"}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
