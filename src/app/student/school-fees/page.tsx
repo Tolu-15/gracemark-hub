@@ -1,5 +1,6 @@
 "use client";
 
+import { paymentReceiptEmail } from "@/lib/guardianEmail";
 import React, { useEffect, useState } from "react";
 import SchoolFeeReceipt from "@/components/student/SchoolFeeReceipt";
 import Script from "next/script";
@@ -66,16 +67,15 @@ export default function StudentSchoolFeesPage() {
           return;
         }
 
-        setUserEmail(user.email || "student@gracemarkacademy.com");
-
         const candidateIds = await resolveStudentUserIdCandidates(user.id);
         const { data: std } = await supabase
           .from("students")
-          .select("id")
+          .select("id, guardian_email")
           .in("user_id", candidateIds)
           .maybeSingle();
 
         if (!std) throw new Error("Student profile not found.");
+        setUserEmail(paymentReceiptEmail(std.guardian_email, user.email || "student@gracemarkacademy.com"));
 
         const fin = await getStudentCurrentInvoice(std.id);
         if (!fin) throw new Error("Could not load the fee balance.");
