@@ -15,7 +15,7 @@ export default function StudentFinancialReportPage() {
   const router = useRouter();
   const [invoices, setInvoices] = useState<any[]>([]);
   const [current, setCurrent] = useState<{
-    session: string; termName: string; balanceBroughtForward: number; outstandingBalance: number;
+    session: string; termName: string; balanceBroughtForward: number; currentTermAmount: number; totalAmount: number; amountPaid: number; outstandingBalance: number;
   } | null>(null);
   const [scratchCardPayments, setScratchCardPayments] = useState<ScratchCardPaymentRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -91,10 +91,13 @@ export default function StudentFinancialReportPage() {
           </div>
         </div>
 
-        {current && current.balanceBroughtForward > 0 && (
+        {current && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
             <h2 className="font-semibold">{current.termName} · {current.session}</h2>
             <p className="mt-1">Balance brought forward <strong>{formatCurrency(current.balanceBroughtForward)}</strong></p>
+            <p>Current term fees <strong>{formatCurrency(current.currentTermAmount)}</strong></p>
+            <p>Total payable <strong>{formatCurrency(current.totalAmount)}</strong></p>
+            <p>Paid towards this term <strong>{formatCurrency(current.amountPaid)}</strong></p>
             <p>Total outstanding through this term <strong>{formatCurrency(current.outstandingBalance)}</strong></p>
           </div>
         )}
