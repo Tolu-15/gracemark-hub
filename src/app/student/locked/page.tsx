@@ -13,6 +13,7 @@ export default function StudentLockedPage() {
   const router = useRouter();
   const [student, setStudent] = useState<{ name: string; admission_no: string } | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
+  const [broughtForward, setBroughtForward] = useState<number | null>(null);
   const [lockReason, setLockReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [signingOut, setSigningOut] = useState(false);
@@ -59,6 +60,7 @@ export default function StudentLockedPage() {
           }
           if (fin) {
             setBalance(fin.outstandingBalance);
+            setBroughtForward(fin.balanceBroughtForward);
             // If already fully paid and unlocked
             if (fin.outstandingBalance <= 0 && std.portal_access_status !== "locked") {
               router.push("/student/dashboard");
@@ -101,6 +103,7 @@ export default function StudentLockedPage() {
               {PAYMENTS_ENABLED && <div className="p-6">
                 <p className="text-sm text-slate-600">Outstanding school fees</p>
                 <p className="mt-1 text-2xl font-semibold">{balance === null ? "Balance unavailable" : formatCurrency(balance)}</p>
+                {broughtForward !== null && <p className="mt-2 text-sm text-slate-700">Balance brought forward: <strong>{formatCurrency(broughtForward)}</strong></p>}
                 <Link href="/student/school-fees" className="mt-5 inline-block rounded-lg bg-indigo-700 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-800">View fees and pay</Link>
               </div>}
             </section>
