@@ -75,19 +75,25 @@ begin
 end $$;
 
 
--- Same-session historical schedules now issue missing bills when the fee is
--- saved or an eligible enrollment is updated. No prior-session mass backfill.
--- Reconcile missed same-session terms once during installation.
-do $$ declare fee uuid;
+-- Period changes reconcile current and earlier eligible terms in the same
+-- session. The existing period trigger calls this helper transactionally.
+create or replace function gracemark_billing_private.issue_current_period()
+returns void language plpgsql set search_path='' as $$
+declare fee record;
 begin
+ perform pg_advisory_xact_lock(183540,1);
  for fee in select f.id from public.fee_structures f
-  join gracemark_billing_private.current_period() p on f.academic_session_id=p.session_id
-  where f.term::text<p.term_code
-  order by f.term,f.id
+   join gracemark_billing_private.current_period() p on f.academic_session_id=p.session_id
+   where f.term::text<=p.term_code order by f.term,f.id
  loop
-   perform gracemark_billing_private.issue_schedule(fee);
+   perform gracemark_billing_private.issue_schedule(fee.id);
  end loop;
 end $$;
+
+-- Apply the same guarded reconciliation at installation.
+select gracemark_billing_private.issue_current_period();
+revoke all on function gracemark_billing_private.issue_current_period()
+ from public,anon,authenticated,service_role;
 
 revoke all on function gracemark_billing_private.prior_term_eligible(uuid,public.term_code_enum)
  from public,anon,authenticated,service_role;
