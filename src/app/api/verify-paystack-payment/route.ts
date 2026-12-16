@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
   }
   const reference = typeof body?.reference === "string" ? body.reference.trim() : "";
   const invoiceId = typeof body?.invoice_id === "string" ? body.invoice_id.trim() : undefined;
-  if (!/^GMF-SCHOOL-[A-Za-z0-9.=-]+$/.test(reference) || reference.length > 128) {
+  if (!/^GMF-[A-Za-z0-9.=-]+$/.test(reference) || reference.length > 128) {
     return NextResponse.json({ error: "A valid school-fee payment reference is required." }, { status: 400 });
   }
 
