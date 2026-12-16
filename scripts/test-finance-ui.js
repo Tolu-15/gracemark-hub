@@ -7,7 +7,20 @@ const fs = require("node:fs");
 async function run() {
   const at = "2026-01-01T08:00:00Z";
   const data = {
-    students: [{ id: "s", name: "Student", admission: "001" }],
+    period: { session_name: "2025/2026", term_code: "term1" },
+    unbilled: [
+      {
+        student_id: "x",
+        term: "term1",
+        session: "2025/2026",
+        class: "JSS 2",
+        reason: "No applicable fee",
+      },
+    ],
+    students: [
+      { id: "s", name: "Student", admission: "001" },
+      { id: "x", name: "Missing bill", admission: "002" },
+    ],
     bills: [
       {
         id: "i",
@@ -114,6 +127,23 @@ window.render=(view)=>root.render(<FinanceBooks key={view} view={view} title="Gr
           ),
           view + " overflow at " + width,
         );
+        if (view === "overview") {
+          await page.getByText("Unbilled students · 1").waitFor();
+          await page.getByText("Missing bill").waitFor();
+          assert.equal(
+            await page.getByRole("progressbar").getAttribute("aria-valuenow"),
+            "100",
+          );
+          await page.getByRole("button", { name: /JSS 1/ }).click();
+          await page.getByText("Fully paid", { exact: true }).last().waitFor();
+          await page.getByLabel("Class", { exact: true }).selectOption("JSS 2");
+          await page
+            .getByText("No issued bills match these filters.")
+            .waitFor();
+          await page
+            .getByRole("button", { name: "Clear", exact: true })
+            .click();
+        }
         if (view === "payments") {
           await page.getByText("Details", { exact: true }).first().click();
           await page.locator("dialog").waitFor();

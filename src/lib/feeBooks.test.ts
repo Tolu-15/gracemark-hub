@@ -200,3 +200,102 @@ test("Historical manual resolutions close only the associated excess", () => {
   assert.equal(books(data).attention.length, 0);
   assert.equal(books(data).totals.Net, 20000);
 });
+
+test("class progress counts distinct payers, separates coverage, and excludes excess and reversals", () => {
+  const d = fixture();
+  d.period = { session_name: bill.session, term_code: bill.term };
+  d.unbilled = [
+    {
+      student_id: "missing",
+      session: bill.session,
+      term: bill.term,
+      class: "JSS 2",
+      reason: "No applicable fee",
+    },
+  ];
+  for (const id of ["partial", "unpaid", "sponsored", "missing"]) {
+    d.students.push({ id, name: id, admission: id });
+  }
+  d.bills.push(
+    { ...bill, id: "ii", invoice_number: "ii", term: "term2", amount_paid: 0 },
+    {
+      ...bill,
+      id: "partial",
+      invoice_number: "partial",
+      student_id: "partial",
+      total_amount: 300,
+      amount_paid: 25.25,
+    },
+    {
+      ...bill,
+      id: "unpaid",
+      invoice_number: "unpaid",
+      student_id: "unpaid",
+      amount_paid: 0,
+    },
+    {
+      ...bill,
+      id: "sponsored",
+      invoice_number: "sponsored",
+      student_id: "sponsored",
+      total_amount: 0,
+      amount_paid: 0,
+      discount_amount: 200,
+    },
+  );
+  d.payments.push({
+    ...d.payments[0],
+    id: "fourth",
+    payment_reference: "ref3",
+    invoice_id: "partial",
+    amount: 75.25,
+  });
+  d.refunds.push({ ...refund, transaction_id: "fourth", excess: 0 });
+  const m = books(d, { Term: "First Term" });
+  const c = m.classes[0];
+  assert.deepEqual(
+    [c.liable, c.full, c.partial, c.payers, c.covered],
+    [3, 1, 1, 2, 1],
+  );
+  assert.equal(c.collectionRate, (100 * 22525) / 70000);
+  assert.equal(c.participation, (100 * 2) / 3);
+  assert.equal(m.gaps.length, 1);
+  assert.equal(m.gaps[0].Student, "missing");
+  assert.equal(m.totals.Outstanding, 47475);
+  assert.equal(m.totals.Net, 27525);
+  assert.equal(books(d, { Class: bill.class }).gaps.length, 0);
+  assert.equal(books(d, { Term: "Second Term" }).coverageAvailable, false);
+  assert.equal(books(d, { Class: "JSS 2" }).progress.collectionRate, null);
+  assert.equal(books(d).classes[0].payers, 2);
+  assert.equal(books(d).classes[0].full, 0);
+  assert.equal(books(d).classes[0].partial, 2);
+});
+test("a later schedule revision changes the statement once and retains the previous opening balance", () => {
+  const d = fixture();
+  d.bills[0].total_amount = 250;
+  d.billingEvents = [
+    {
+      invoice: "i",
+      date: "2026-01-09T12:00:00Z",
+      action: "finance.fee_revision",
+      actor: "admin",
+      previous: 200,
+      amount: 250,
+      due: null,
+      previous_due: null,
+    },
+  ];
+  const m = books(d, { student: "s", from: "2026-01-09" });
+  assert.equal(m.statement[0].Balance, 0);
+  assert.equal(m.statement[1].Debit, 5000);
+  assert.equal(m.statement[1].Administrator, "admin");
+  assert.equal(m.statement[1].Balance, 5000);
+  assert.equal(books(d, { student: "s" }).statement.at(-1)?.Balance, 5000);
+});
+test("a small real payment on a large invoice stays measurable", () => {
+  const d = fixture();
+  d.bills[0].total_amount = 12591600;
+  assert.ok(books(d).progress.collectionRate! > 0);
+  assert.ok(books(d).progress.collectionRate! < 0.01);
+  assert.equal(books(d).totals.Outstanding, 1259140000);
+});
