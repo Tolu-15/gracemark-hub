@@ -127,6 +127,7 @@ export default function StudentSchoolFeesPage() {
       if (!paid) throw new Error("Payment verified. The receipt is still loading.");
       setReceipt(paid);
       setHostedCheckout("");
+      setPendingRef("");
       const returnUrl = new URL(window.location.href);
       if ([returnUrl.searchParams.get("reference"), returnUrl.searchParams.get("trxref")].includes(reference)) {
         returnUrl.searchParams.delete("reference");
@@ -156,7 +157,7 @@ export default function StudentSchoolFeesPage() {
   }, [student?.id, financeData]);
 
   const handlePaystackPayment = async () => {
-    if (paymentInFlight.current || hostedCheckout) return;
+    if (paymentInFlight.current || hostedCheckout || pendingRef) return;
     const amount = Number(payAmount);
     if (!Number.isFinite(amount) || amount < 100 || Math.round(amount * 100) / 100 !== amount) {
       alert("Please enter a valid amount (minimum ₦100).");
@@ -375,13 +376,13 @@ export default function StudentSchoolFeesPage() {
               </table>
             </div>
 
-            {hostedCheckout && !paying && stage !== "ready" && (
+            {pendingRef && !paying && stage !== "ready" && (
               <div className="rounded-lg border border-amber-200 p-3 text-sm space-y-2">
                 <p>Already transferred? Check this payment before starting another. Reference: {pendingRef}</p>
                 <div className="flex flex-wrap gap-3">
-                  <a className="underline font-semibold" href={hostedCheckout}>Continue on Paystack</a>
+                  {hostedCheckout && <a className="underline font-semibold" href={hostedCheckout}>Continue on Paystack</a>}
                   <button type="button" className="underline font-semibold" onClick={() => void verifySchoolFeePayment({ reference: pendingRef })}>Check payment status</button>
-                  <button type="button" className="underline" onClick={() => { if (window.confirm("Only discard this checkout if you have not paid. Have you confirmed no money was sent?")) { setHostedCheckout(""); setPaymentMsg(""); } }}>Discard unpaid checkout</button>
+                  <button type="button" className="underline" onClick={() => { if (window.confirm("Only discard this checkout if you have not paid. Have you confirmed no money was sent?")) { setHostedCheckout(""); setPendingRef(""); setPaymentMsg(""); } }}>Discard unpaid checkout</button>
                 </div>
               </div>
             )}
@@ -422,7 +423,7 @@ export default function StudentSchoolFeesPage() {
                 />
                 <button
                   onClick={handlePaystackPayment}
-                  disabled={paying || !!hostedCheckout || !financeData.invoice || Number(payAmount) <= 0 || Number(payAmount) > financeData.outstandingBalance}
+                  disabled={paying || !!hostedCheckout || !!pendingRef || !financeData.invoice || Number(payAmount) <= 0 || Number(payAmount) > financeData.outstandingBalance}
                   className="px-5 py-2.5 bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-lg transition-colors shadow-md whitespace-nowrap"
                 >
                   {paying ? "Processing..." : "Pay via Paystack"}
