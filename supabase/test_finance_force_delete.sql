@@ -33,6 +33,24 @@ begin
   if not exists (select 1 from public.users where id=p_actor and role::text='admin' and is_developer is true and is_restricted_admin is not true) then
     raise exception 'Developer access required';
   end if;
+  -- Fail closed if the deployed schema contains additional dependencies,
+  -- including cascading legacy tables that this archive does not cover.
+  if exists (
+    select 1 from pg_catalog.pg_constraint k
+    where k.contype='f' and k.confrelid in (
+      'public.fee_structures'::regclass,'public.payment_invoices'::regclass,
+      'public.payment_transactions'::regclass,'public.fee_allocations'::regclass,
+      'public.fee_refund_events'::regclass,'public.fee_payment_resolutions'::regclass,
+      'public.student_fee_adjustments'::regclass,'public.school_fee_checkouts'::regclass
+    ) and not (
+      (k.confrelid='public.fee_structures'::regclass and k.conrelid='public.payment_invoices'::regclass)
+      or (k.confrelid='public.payment_invoices'::regclass and k.conrelid in (
+        'public.payment_transactions'::regclass,'public.student_fee_adjustments'::regclass,'public.school_fee_checkouts'::regclass))
+      or (k.confrelid='public.payment_transactions'::regclass and k.conrelid in (
+        'public.fee_allocations'::regclass,'public.fee_payment_resolutions'::regclass))
+      or (k.confrelid='public.fee_allocations'::regclass and k.conrelid='public.fee_refund_events'::regclass)
+    )
+  ) then raise exception 'Unexpected finance foreign key; review archive coverage before deleting'; end if;
   perform pg_advisory_xact_lock(183540,1);
   select * into f from public.fee_structures where id=p_fee for update;
   if not found then raise exception 'Fee structure not found'; end if;
