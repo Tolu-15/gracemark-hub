@@ -83,8 +83,7 @@ export async function getInvoicesByStudent() {
 }
 
 /**
- * Current invoice, fee structure and paid totals for a student. Built on the server
- * (which also creates/syncs the invoice); the browser never writes finance data.
+ * Reads issued invoices and balances. Enrollment and fee triggers handle billing.
  */
 export async function getStudentCurrentInvoice(studentId: string) {
   if (!studentId) return null;

@@ -116,8 +116,8 @@ export default function PortalLayout({
       {/* Sidebar Navigation — Navy Blue */}
       <aside
         id="portalSidebar"
-        className={`portal-sidebar fixed lg:static inset-y-0 left-0 z-50 w-72 lg:w-64 flex flex-col shrink-0 transition-transform duration-200 ease-in-out ${
-          navOpen ? "visible translate-x-0 shadow-2xl" : "invisible -translate-x-full lg:visible lg:translate-x-0"
+        className={`portal-sidebar fixed lg:static inset-y-0 left-0 z-50 w-72 max-w-[90vw] lg:w-64 flex-col shrink-0 ${
+          navOpen ? "flex shadow-2xl" : "hidden lg:flex"
         }`}
         style={{ backgroundColor: "#071120", color: "#c5d8f0" }}
       >
@@ -168,7 +168,7 @@ export default function PortalLayout({
         </div>
 
         {/* Nav Items */}
-        <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto text-sm font-medium">
+        <nav className="min-h-0 flex-1 p-3 space-y-0.5 overflow-y-auto overscroll-contain text-sm font-medium">
           {categories.map((cat, idx) => (
             <React.Fragment key={idx}>
               {cat.name && (
@@ -393,7 +393,7 @@ export default function PortalLayout({
           </div>
         )}
 
-        <div className="portal-content flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <div className="portal-content min-w-0 flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
 
           {children}
         </div>

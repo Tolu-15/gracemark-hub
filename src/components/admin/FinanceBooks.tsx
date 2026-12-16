@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
 import { getAuthHeaders } from "@/lib/supabase/client";
 import { formatCurrency } from "@/lib/schoolFinance";
@@ -150,7 +150,9 @@ function Grid({
             }}
           />
         )}
-        <span>{rows.length} records</span>
+        <span>
+          {rows.length} {rows.length === 1 ? "record" : "records"}
+        </span>
         {(["csv", "xlsx"] as const).map((ext) => (
           <button
             key={ext}
@@ -278,6 +280,209 @@ function Grid({
   );
 }
 
+function percent(rate: number | null) {
+  if (rate === null) return "—";
+  if (rate > 0 && rate < 0.01) return "<0.01%";
+  if (rate < 100 && rate > 99.99) return ">99.99%";
+  return rate.toLocaleString("en-NG", { maximumFractionDigits: 2 }) + "%";
+}
+function ProgressBar({ label, rate }: { label: string; rate: number | null }) {
+  return (
+    <div
+      className="collection-track"
+      role={rate === null ? undefined : "progressbar"}
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={rate ?? undefined}
+      aria-valuetext={percent(rate)}
+    >
+      <span style={{ width: (rate || 0) + "%" }} />
+    </div>
+  );
+}
+function CollectionOverview({
+  model,
+  period,
+}: {
+  model: ReturnType<typeof books>;
+  period?: Books["period"];
+}) {
+  const { progress, classes, totals, gaps, coverageAvailable } = model;
+  const [expanded, expand] = useState<string>();
+  const active = classes.find((c) => c.name === expanded);
+  return (
+    <>
+      <section className="collection-summary" aria-label="School fees">
+        <div className="collection-primary">
+          <div>
+            <h2>Total fees billed</h2>
+            <div className="text-xl font-bold">{money(progress.billed)}</div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{money(progress.credited)} credited</span>
+            <strong>{percent(progress.collectionRate)}</strong>
+          </div>
+          <ProgressBar label="Fees collected" rate={progress.collectionRate} />
+        </div>
+        <dl className="collection-metrics">
+          <div>
+            <dt>Outstanding fees</dt>
+            <dd>{money(+totals.Outstanding)}</dd>
+          </div>
+          <div>
+            <dt>Net collections</dt>
+            <dd>{money(+totals.Net)}</dd>
+          </div>
+          <div>
+            <dt>Gross collections</dt>
+            <dd>{money(+totals.Gross)}</dd>
+          </div>
+          <div>
+            <dt>Total refunds</dt>
+            <dd>{money(+totals.Refunded)}</dd>
+          </div>
+        </dl>
+      </section>
+      <section className="book-panel">
+        <div className="collection-heading">
+          <h2>Class collection progress</h2>
+          <p>
+            Students who paid include full and partial payments. Fee collection
+            uses invoice credits after refunds.
+          </p>
+        </div>
+        <dl className="collection-counts">
+          <div>
+            <dt>Fully paid</dt>
+            <dd>{progress.full}</dd>
+          </div>
+          <div>
+            <dt>Partially paid</dt>
+            <dd>{progress.partial}</dd>
+          </div>
+          <div>
+            <dt>Unpaid</dt>
+            <dd>{progress.liable - progress.payers}</dd>
+          </div>
+          <div>
+            <dt>Fully covered</dt>
+            <dd>{progress.covered}</dd>
+          </div>
+        </dl>
+        {progress.covered > 0 && (
+          <p className="px-4 pb-3 text-xs text-slate-500">
+            Fully covered students owe zero after reductions and are excluded
+            from payer percentages.
+          </p>
+        )}
+        <div className="class-progress class-progress-head" aria-hidden="true">
+          <span>Class</span>
+          <span>Students who paid</span>
+          <span>Fees collected</span>
+        </div>
+        {!classes.length && (
+          <p className="p-4 text-slate-500">
+            No issued bills match these filters.
+          </p>
+        )}
+        {classes.map((c) => (
+          <div key={c.name}>
+            <button
+              type="button"
+              className="class-progress"
+              aria-expanded={expanded === c.name}
+              onClick={() => expand(expanded === c.name ? undefined : c.name)}
+            >
+              <span className="class-name">
+                {c.name}
+                <span aria-hidden="true">
+                  {expanded === c.name ? "−" : "+"}
+                </span>
+              </span>
+              <span className="class-measure">
+                <span>
+                  <span>
+                    {c.payers} of {c.liable} paid
+                  </span>
+                  <b>{percent(c.participation)}</b>
+                </span>
+                <span className="class-meter">
+                  <i style={{ width: (c.participation || 0) + "%" }} />
+                </span>
+                <small>
+                  {c.full} full · {c.partial} partial · {c.liable - c.payers}{" "}
+                  unpaid{c.covered ? " · " + c.covered + " covered" : ""}
+                </small>
+              </span>
+              <span className="class-measure">
+                <span>
+                  <span>{money(c.credited)}</span>
+                  <b>{percent(c.collectionRate)}</b>
+                </span>
+                <span className="class-meter">
+                  <i style={{ width: (c.collectionRate || 0) + "%" }} />
+                </span>
+                <small>of {money(c.billed)} billed</small>
+              </span>
+            </button>
+            {active === c && (
+              <div className="bg-slate-50 p-2">
+                <Grid
+                  records={c.students}
+                  fields="Student Admission Billed Paid Outstanding Status"
+                />
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+      <section className="book-panel">
+        <div className="collection-heading">
+          <h2>
+            Unbilled students{coverageAvailable ? " · " + gaps.length : ""}
+          </h2>
+          <p>
+            {coverageAvailable && period
+              ? "Active enrollments without an issued bill for " +
+                period.session_name +
+                " · " +
+                TERM_NAMES[period.term_code] +
+                ". Date and payment method do not apply."
+              : period
+                ? "Coverage is available for the current term only."
+                : "Billing coverage is unavailable. Check the billing migration and current period."}
+          </p>
+        </div>
+        {gaps.length > 0 && (
+          <Grid
+            records={gaps}
+            fields="Student Admission Class Session Term Reason"
+          />
+        )}
+      </section>
+      <dl className="book-panel collection-metrics">
+        <div>
+          <dt>Online collections</dt>
+          <dd>{money(+totals.Online)}</dd>
+        </div>
+        <div>
+          <dt>Manual collections</dt>
+          <dd>{money(+totals.Manual)}</dd>
+        </div>
+        <div>
+          <dt>Pending refunds</dt>
+          <dd>{money(+totals.Pending)}</dd>
+        </div>
+        <div>
+          <dt>Unallocated excess</dt>
+          <dd>{money(+totals.Unallocated)}</dd>
+        </div>
+      </dl>
+    </>
+  );
+}
+
 export default function FinanceBooks({
   view,
   title,
@@ -317,6 +522,7 @@ export default function FinanceBooks({
     [tab, choose] = useState(tabs[0]),
     [by, group] = useState(reports[0]),
     [detail, show] = useState<Row>();
+  const firstLoad = useRef(true);
   const load = useCallback(async () => {
     fail("");
     set(undefined);
@@ -329,11 +535,18 @@ export default function FinanceBooks({
       });
       const json = await res.json();
       if (!res.ok) throw Error(json.error);
+      if (firstLoad.current && view === "overview" && json.period) {
+        change({
+          Session: json.period.session_name,
+          Term: TERM_NAMES[json.period.term_code],
+        });
+      }
+      firstLoad.current = false;
       set(json);
     } catch (e) {
       fail(e instanceof Error ? e.message : "Could not load records.");
     }
-  }, []);
+  }, [view]);
   useEffect(() => {
     return scheduleInitialLoad(load);
   }, [load]);
@@ -391,26 +604,18 @@ export default function FinanceBooks({
     );
   const isStatement = view === "reports" && by === "Student statement";
   const options = {
-    Session: data.bills.map((b) => b.session),
+    Session: [
+      ...data.bills.map((b) => b.session),
+      ...(data.period ? [data.period.session_name] : []),
+    ],
     Term: Object.values(TERM_NAMES),
-    Class: data.bills.map((b) => b.class),
+    Class: [
+      ...data.bills.map((b) => b.class),
+      ...(data.unbilled || []).map((g) => g.class),
+    ],
     Method: [...model.parts.map((p) => String(p.Method)), "paystack"],
   };
   const summary = view === "overview";
-  const metricLabels: Record<string, string> = {
-    Billed: "Total fees billed",
-    Gross: "Gross collections",
-    Online: "Online collections",
-    Manual: "Manual collections",
-    Refunded: "Total refunds",
-    Net: "Net collections",
-    Outstanding: "Outstanding fees",
-    Pending: "Pending refunds",
-    Unallocated: "Unallocated excess",
-    "Fully paid": "Students fully paid",
-    "Partially paid": "Students partially paid",
-    Unpaid: "Students unpaid",
-  };
   const allocations = detail
     ? model.parts.filter((p) => p.Reference === detail.Reference)
     : [];
@@ -440,7 +645,7 @@ export default function FinanceBooks({
         </div>
       </header>
       {message && <p role="status">{message}</p>}
-      <div className="book-tools book-panel p-3">
+      <div className="book-tools book-panel book-filters p-3">
         {view === "reports" && (
           <label>
             Report
@@ -515,14 +720,11 @@ export default function FinanceBooks({
       </p>
       {summary && (
         <>
-          <dl className="book-panel grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-            {Object.entries(model.totals).map(([key, v]) => (
-              <div className="border-b border-slate-100 p-4" key={key}>
-                <dt className="text-slate-500">{metricLabels[key] || key}</dt>
-                <dd className="font-bold text-lg">{value(key, v)}</dd>
-              </div>
-            ))}
-          </dl>
+          <CollectionOverview
+            key={JSON.stringify(filter)}
+            model={model}
+            period={data.period}
+          />
           <h2>Monthly collections</h2>
           {grid(
             report(model.ledger, "Monthly"),

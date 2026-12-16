@@ -1,6 +1,24 @@
 import { kobo, TERM_NAMES } from "./feeBalances";
 export interface Books {
   verification?: Row[];
+  period?: { session_name: string; term_code: string };
+  unbilled?: {
+    student_id: string;
+    session: string;
+    class: string;
+    term: string;
+    reason: string;
+  }[];
+  billingEvents?: {
+    invoice: string;
+    action: string;
+    actor: string;
+    date: string;
+    previous: number | null;
+    amount: number;
+    previous_due: string | null;
+    due: string | null;
+  }[];
   students: { id: string; name: string; admission: string }[];
   bills: {
     id: string;
@@ -93,6 +111,49 @@ const group = <T>(rows: T[], key: (r: T) => string) => {
   }
   return map;
 };
+// Rates use net invoice credits in kobo. Gross receipts include excess and cannot
+// serve as the numerator. A student counts once per class across selected terms.
+export function collectionProgress(rows: Row[]) {
+  const students = [...group(rows, (r) => String(r.student)).values()].map(
+    (items) => {
+      const Billed = sum(items, "Billed"),
+        Paid = sum(items, "Paid");
+      return {
+        Student: items[0].Student,
+        Admission: items[0].Admission,
+        Billed,
+        Paid,
+        Outstanding: Billed - Paid,
+        Status: !Billed
+          ? "Covered"
+          : !Paid
+            ? "Unpaid"
+            : Paid === Billed
+              ? "Fully paid"
+              : "Partial",
+      };
+    },
+  );
+  const billed = sum(students, "Billed"),
+    credited = sum(students, "Paid");
+  const liable = students.filter((s) => s.Billed > 0).length;
+  const full = students.filter((s) => s.Status === "Fully paid").length;
+  const partial = students.filter((s) => s.Status === "Partial").length;
+  const payers = full + partial;
+  return {
+    students,
+    billed,
+    credited,
+    liable,
+    full,
+    partial,
+    payers,
+    covered: students.length - liable,
+    collectionRate: billed ? (100 * credited) / billed : null,
+    participation: liable ? (100 * payers) / liable : null,
+  };
+}
+
 export function books(data: Books, f: Filters = {}) {
   const students = new Map(data.students.map((s) => [s.id, s]));
   const invoices = new Map(data.bills.map((i) => [i.id, i]));
@@ -118,6 +179,37 @@ export function books(data: Books, f: Filters = {}) {
       student: s.id,
     };
   };
+  const issuedBy = new Map<string, string>();
+  const revisions = new Map<string, number>();
+  for (const event of data.billingEvents || []) {
+    if (!invoices.has(event.invoice)) continue;
+    if (event.action === "finance.auto_billing") {
+      issuedBy.set(event.invoice, event.actor);
+      continue;
+    }
+    if (event.action !== "finance.fee_revision" || event.previous === null)
+      continue;
+    const delta = kobo(event.amount) - kobo(event.previous);
+    revisions.set(event.invoice, (revisions.get(event.invoice) || 0) + delta);
+    const info = context(event.invoice);
+    adjustments.push({
+      ...info,
+      Date: event.date,
+      Type: "Fee revision",
+      Reference: info.Invoice,
+      Debit: Math.max(0, delta),
+      Credit: Math.max(0, -delta),
+      Administrator: event.actor,
+      Reason:
+        event.due !== event.previous_due
+          ? "Due date changed from " +
+            (event.previous_due || "unset") +
+            " to " +
+            (event.due || "unset")
+          : "Fee schedule updated",
+      Status: "approved",
+    });
+  }
   for (const i of data.bills) {
     if (["draft", "cancelled"].includes(i.status)) continue;
     const Billed = kobo(i.total_amount),
@@ -129,7 +221,8 @@ export function books(data: Books, f: Filters = {}) {
       Billed,
       Paid,
       Outstanding: Billed - Paid,
-      Debit: Billed + kobo(i.discount_amount),
+      Debit: Billed + kobo(i.discount_amount) - (revisions.get(i.id) || 0),
+      Administrator: issuedBy.get(i.id) || "",
       Type: "Invoice",
       Reference: i.invoice_number,
     });
@@ -395,7 +488,32 @@ export function books(data: Books, f: Filters = {}) {
       (r) => Number(r.Remaining) > 0 || r.Pending || r.Resolution === "Failed",
     )
     .filter(filtered);
-  const balances = [...group(issued, (r) => String(r.student)).values()];
+  const progress = collectionProgress(issued);
+  const classes = [...group(issued, (r) => String(r.Class))]
+    .map(([name, rows]) => ({ name, ...collectionProgress(rows) }))
+    .sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
+  // Missing bills have neither a payment method nor an issue date. Keep their
+  // current-period scope independent of cash-flow filters.
+  const coverageAvailable =
+    !!data.period &&
+    Array.isArray(data.unbilled) &&
+    (!f.Session || f.Session === data.period.session_name) &&
+    (!f.Term || f.Term === TERM_NAMES[data.period.term_code]);
+  const gaps: Row[] = coverageAvailable
+    ? (data.unbilled || [])
+        .filter((g) => !f.Class || f.Class === g.class)
+        .map((g) => {
+          const student = students.get(g.student_id);
+          return {
+            Student: student?.name || "",
+            Admission: student?.admission || "",
+            Class: g.class,
+            Session: g.session,
+            Term: TERM_NAMES[g.term],
+            Reason: g.reason,
+          };
+        })
+    : [];
   const gross = sum(selected, "Received"),
     returned = sum(history, "Refunded"),
     online = sum(
@@ -415,13 +533,9 @@ export function books(data: Books, f: Filters = {}) {
       "Amount",
     ),
     Unallocated: sum(selected, "Remaining"),
-    "Fully paid": balances.filter((rows) => !sum(rows, "Outstanding")).length,
-    "Partially paid": balances.filter(
-      (rows) => sum(rows, "Outstanding") && sum(rows, "Paid"),
-    ).length,
-    Unpaid: balances.filter(
-      (rows) => sum(rows, "Outstanding") && !sum(rows, "Paid"),
-    ).length,
+    "Fully paid": progress.full,
+    "Partially paid": progress.partial,
+    Unpaid: progress.liable - progress.payers,
   };
   const valid = new Set(bills.map((b) => b.Invoice));
   const entries = [
@@ -465,6 +579,10 @@ export function books(data: Books, f: Filters = {}) {
     statement.push({ ...r, Balance: balance });
   }
   return {
+    progress,
+    classes,
+    coverageAvailable,
+    gaps,
     selected,
     totals,
     ledger,

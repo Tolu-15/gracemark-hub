@@ -61,6 +61,7 @@ async function main() {
         if (url.pathname === "/api/admin/finance/books" && role === "admin") {
           const issued = "2026-01-01T12:00:00Z";
           return json({
+            period: { session_name: "2025/2026", term_code: "term1" }, unbilled: [],
             students: [{ id: student.id, name: student.name, admission: student.admissionNo }],
             bills: [{ id: "bill", student_id: student.id, invoice_number: "INV-1", issued_at: issued, status: "paid",
               total_amount: 200, amount_paid: 200, discount_amount: 0, term: "term1", session: "2025/2026", class: student.className }],
@@ -116,6 +117,16 @@ async function main() {
         }
         for (const width of widths) {
           await page.setViewportSize({ width, height: 900 });
+          if (target.startsWith("/admin/finance/") && width < 1024) {
+            const drawer=page.locator("#portalSidebar");
+            await page.locator("#portalMobileHamburgerBtn").click();
+            await drawer.waitFor({state:"visible"});
+            await drawer.locator("nav").evaluate(el=>{el.scrollTop=el.scrollHeight});
+            await page.keyboard.press("Escape");
+            await drawer.waitFor({state:"hidden"});
+            assert.equal(await drawer.evaluate(el=>getComputedStyle(el).display),"none");
+            assert.equal(await drawer.locator("nav a:visible").count(),0);
+          }
           const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
           if (overflow > 1) failures.push([target, width, "document overflow", overflow]);
           measured++;
