@@ -1,6 +1,5 @@
 "use client";
 
-import { paymentReceiptEmail } from "@/lib/guardianEmail";
 import React, { useEffect, useState } from "react";
 import SchoolFeeReceipt from "@/components/student/SchoolFeeReceipt";
 import Script from "next/script";
@@ -36,12 +35,15 @@ function allowPaystackClipboard() {
 export default function StudentSchoolFeesPage() {
   const router = useRouter();
   const [student, setStudent] = useState<any>(null);
-  const [userEmail, setUserEmail] = useState("");
   const [financeData, setFinanceData] = useState<any>(null);
   const [payAmount, setPayAmount] = useState<number | "">("");
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
   const [paymentMsg, setPaymentMsg] = useState("");
+  const [hostedCheckout, setHostedCheckout] = useState("");
+  const paymentInFlight = React.useRef(false);
+  const verifyingRef = React.useRef(false);
+  const returnChecked = React.useRef(false);
 
   useEffect(() => {
     // InlineJS creates its iframe dynamically, including on repeat checkout attempts.
@@ -70,12 +72,11 @@ export default function StudentSchoolFeesPage() {
         const candidateIds = await resolveStudentUserIdCandidates(user.id);
         const { data: std } = await supabase
           .from("students")
-          .select("id, guardian_email")
+          .select("id")
           .in("user_id", candidateIds)
           .maybeSingle();
 
         if (!std) throw new Error("Student profile not found.");
-        setUserEmail(paymentReceiptEmail(std.guardian_email, user.email || "student@gracemarkacademy.com"));
 
         const fin = await getStudentCurrentInvoice(std.id);
         if (!fin) throw new Error("Could not load the fee balance.");
@@ -106,13 +107,17 @@ export default function StudentSchoolFeesPage() {
 
   async function verifySchoolFeePayment(response: { reference: string }) {
     const reference = response.reference;
+    if (verifyingRef.current) return;
+    verifyingRef.current = true;
+    paymentInFlight.current = true;
+    setPaying(true);
     setPendingRef(reference);
     setStage("verifying");
     setPaymentMsg("");
     try {
       const res = await fetch("/api/verify-paystack-payment", {
         method: "POST", headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
-        body: JSON.stringify({ reference, invoice_id: financeData.invoice.id }),
+        body: JSON.stringify({ reference }),
       });
       const verified = await res.json();
       if (!res.ok || !(verified.ok || verified.success)) throw new Error(verified.error || "Payment verification is pending.");
@@ -121,16 +126,38 @@ export default function StudentSchoolFeesPage() {
       const paid = history.payments.find(p => p.reference === reference);
       if (!paid) throw new Error("Payment verified. The receipt is still loading.");
       setReceipt(paid);
+      setHostedCheckout("");
+      setPendingRef("");
+      const returnUrl = new URL(window.location.href);
+      if ([returnUrl.searchParams.get("reference"), returnUrl.searchParams.get("trxref")].includes(reference)) {
+        returnUrl.searchParams.delete("reference");
+        returnUrl.searchParams.delete("trxref");
+        window.history.replaceState(window.history.state, "", returnUrl.toString());
+      }
       if (updated) { setFinanceData(updated); setPayAmount(updated.outstandingBalance || ""); }
       else { setPayAmount(""); setPaymentMsg("Refresh to see your updated balance."); }
       setStage("ready");
     } catch (error) {
       setIssue(error instanceof Error ? error.message : "Could not load the payment status.");
       setStage("error");
-    } finally { setPaying(false); }
+    } finally { verifyingRef.current = false; paymentInFlight.current = false; setPaying(false); }
   }
 
+  // Hosted checkout and external bank authorization may return after a reload.
+  useEffect(() => {
+    if (!student?.id || !financeData || returnChecked.current) return;
+    returnChecked.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const reference = params.get("reference") || params.get("trxref") || "";
+    if (/^GMF-SCHOOL-[A-Za-z0-9.=-]+$/.test(reference) && reference.length <= 128) {
+      void verifySchoolFeePayment({ reference });
+    }
+  // Only recover once after the student and their fees have loaded.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [student?.id, financeData]);
+
   const handlePaystackPayment = async () => {
+    if (paymentInFlight.current || hostedCheckout || pendingRef) return;
     const amount = Number(payAmount);
     if (!Number.isFinite(amount) || amount < 100 || Math.round(amount * 100) / 100 !== amount) {
       alert("Please enter a valid amount (minimum ₦100).");
@@ -145,6 +172,7 @@ export default function StudentSchoolFeesPage() {
       return;
     }
 
+    paymentInFlight.current = true;
     setPaying(true);
     setPaymentMsg("Initiating secure payment gateway...");
 
@@ -155,46 +183,54 @@ export default function StudentSchoolFeesPage() {
       });
       const checkout = await start.json();
       if (!start.ok) throw new Error(checkout.error || "Could not start school-fee checkout.");
-      const { publicKey, reference } = checkout;
-
-      if (typeof window === "undefined" || !(window as any).PaystackPop) {
-        throw new Error("Paystack payment gateway is still loading. Please try again in 5 seconds.");
+      const { accessCode, reference, authorizationUrl } = checkout;
+      const hosted = new URL(authorizationUrl);
+      if (hosted.origin !== "https://checkout.paystack.com" || hosted.username || hosted.password ||
+          typeof accessCode !== "string" || !/^GMF-SCHOOL-[A-Za-z0-9.=-]+$/.test(reference)) {
+        throw new Error("Invalid payment checkout response.");
       }
-
-      let callbackStarted = false;
-      const handler = (window as any).PaystackPop.setup({
-        key: publicKey,
-        email: userEmail,
-        amount: checkout.amountKobo,
-        currency: "NGN",
-        ref: reference,
-        channels: ["bank_transfer", "bank"],
-        metadata: {
-          student_id: student.id,
-          student_name: student.name,
-          admission_no: student.admission_no,
-          invoice_id: financeData?.invoice?.id,
-          academic_session: financeData?.session,
-          term: financeData?.termCode,
-        },
-        callback: function (response: { reference: string }) {
-          callbackStarted = true;
-          void verifySchoolFeePayment(response);
-        },
-        onClose: function () {
-          if (callbackStarted) return;
-          setPaying(false);
-          setPaymentMsg("Payment window closed.");
-          setTimeout(() => setPaymentMsg(""), 3000);
-        },
-      });
-
-      allowPaystackClipboard();
-      handler.openIframe();
-      allowPaystackClipboard();
+      setPendingRef(reference);
+      setHostedCheckout(hosted.href);
+      const close = (message: string) => {
+        if (verifyingRef.current) return;
+        paymentInFlight.current = false;
+        setPaying(false);
+        setPaymentMsg(message);
+      };
+      try {
+        const Popup = (window as any).PaystackPop;
+        // A V1 script from another route may still be present. In that case
+        // use the same initialized hosted checkout instead of creating a new one.
+        if (typeof Popup !== "function") {
+          window.location.assign(hosted.href);
+          return;
+        }
+        const popup = new Popup();
+        if (typeof popup.resumeTransaction !== "function") {
+          window.location.assign(hosted.href);
+          return;
+        }
+        let completed = false;
+        popup.resumeTransaction(accessCode, {
+          onSuccess: () => {
+            completed = true;
+            void verifySchoolFeePayment({ reference });
+          },
+          onCancel: () => {
+            if (!completed) close("Checkout closed. You can resume the same checkout or check your payment status.");
+          },
+          onError: () => {
+            if (!completed) close("The payment window could not open. Continue using the secure Paystack link below.");
+          },
+        });
+        allowPaystackClipboard();
+      } catch {
+        close("The payment window could not open. Continue using the secure Paystack link below.");
+      }
     } catch (err: any) {
       console.error("Payment setup error:", err);
-      alert(err.message || "Failed to launch Paystack.");
+      setPaymentMsg(err.message || "Failed to launch Paystack.");
+      paymentInFlight.current = false;
       setPaying(false);
     }
   };
@@ -224,7 +260,7 @@ export default function StudentSchoolFeesPage() {
           <button className="underline" onClick={() => void verifySchoolFeePayment({ reference: pendingRef })}>Check payment again</button></div>}
         {(stage === "ready" || stage === "error") && <button className="mt-4 rounded border px-4 py-2 print:hidden" onClick={() => setStage(null)}>Close</button>}
       </dialog>
-      <Script src="https://js.paystack.co/v1/inline.js" strategy="lazyOnload" />
+      <Script src="https://js.paystack.co/v2/inline.js" strategy="lazyOnload" />
       <div className="flex-1 flex flex-col min-h-0 overflow-y-auto print:hidden">
         <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between sticky top-0 z-20 shrink-0">
           <div>
@@ -340,6 +376,16 @@ export default function StudentSchoolFeesPage() {
               </table>
             </div>
 
+            {pendingRef && !paying && stage !== "ready" && (
+              <div className="rounded-lg border border-amber-200 p-3 text-sm space-y-2">
+                <p>Already transferred? Check this payment before starting another. Reference: {pendingRef}</p>
+                <div className="flex flex-wrap gap-3">
+                  {hostedCheckout && <a className="underline font-semibold" href={hostedCheckout}>Continue on Paystack</a>}
+                  <button type="button" className="underline font-semibold" onClick={() => void verifySchoolFeePayment({ reference: pendingRef })}>Check payment status</button>
+                  <button type="button" className="underline" onClick={() => { if (window.confirm("Only discard this checkout if you have not paid. Have you confirmed no money was sent?")) { setHostedCheckout(""); setPendingRef(""); setPaymentMsg(""); } }}>Discard unpaid checkout</button>
+                </div>
+              </div>
+            )}
             {paymentMsg && (
               <div className="p-3 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-lg text-xs font-medium">
                 {paymentMsg}
@@ -377,7 +423,7 @@ export default function StudentSchoolFeesPage() {
                 />
                 <button
                   onClick={handlePaystackPayment}
-                  disabled={paying || !financeData.invoice || Number(payAmount) <= 0 || Number(payAmount) > financeData.outstandingBalance}
+                  disabled={paying || !!hostedCheckout || !!pendingRef || !financeData.invoice || Number(payAmount) <= 0 || Number(payAmount) > financeData.outstandingBalance}
                   className="px-5 py-2.5 bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-lg transition-colors shadow-md whitespace-nowrap"
                 >
                   {paying ? "Processing..." : "Pay via Paystack"}

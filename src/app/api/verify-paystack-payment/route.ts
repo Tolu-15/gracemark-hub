@@ -16,20 +16,28 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
-  const reference = body.reference?.trim();
-  const invoiceId = body.invoice_id?.trim();
-  if (!reference || !invoiceId) {
-    return NextResponse.json({ error: "Payment reference and invoice are required." }, { status: 400 });
+  const reference = typeof body?.reference === "string" ? body.reference.trim() : "";
+  const invoiceId = typeof body?.invoice_id === "string" ? body.invoice_id.trim() : undefined;
+  if (!/^GMF-[A-Za-z0-9.=-]+$/.test(reference) || reference.length > 128) {
+    return NextResponse.json({ error: "A valid school-fee payment reference is required." }, { status: 400 });
   }
 
   try {
     const student = await findStudentForActor(service, authId, dbUserId);
     if (!student) return NextResponse.json({ error: "Student profile not found." }, { status: 403 });
 
+    // A return from hosted checkout can occur after the active invoice changes.
+    // Resolve the original invoice from the immutable, student-owned checkout.
+    const { data: checkout, error } = await service.from("school_fee_checkouts")
+      .select("invoice_id,student_id").eq("reference", reference).eq("student_id", student.id).maybeSingle();
+    if (error) throw error;
+    if (!checkout || (invoiceId && invoiceId !== checkout.invoice_id)) {
+      return NextResponse.json({ error: "This payment does not match your school-fee checkout." }, { status: 404 });
+    }
     const txn = await verifyPaystackReference(reference);
     if (!txn) return NextResponse.json({ error: "Paystack could not confirm this payment." }, { status: 422 });
 
-    const result = await applySchoolFeePayment(service, txn, { invoiceId, studentId: student.id });
+    const result = await applySchoolFeePayment(service, txn, { invoiceId: checkout.invoice_id, studentId: student.id });
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
     return NextResponse.json({ ...result, verified: true });
   } catch (error: any) {

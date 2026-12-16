@@ -904,3 +904,50 @@ test("a confirmed portal-only refund test leaves the payer receipt unchanged", a
   invoice.payment_transactions = [{ ...entry, fee_allocations: { excess: 50 } }];
   assert.equal((await read()).payments[0].allocations[0].refunded, 50);
 });
+
+
+test("school-fee checkout initializes on the school account, not the public or scratch-card key", async t => {
+  const tables = schoolFees(t);
+  tables.users[0].role = "student";
+  tables.students[0].guardian_email = "guardian@example.test";
+  const checkout = await import("../app/api/student/finance/checkout/route");
+  const verify = await import("../app/api/verify-paystack-payment/route");
+  const previous = process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY;
+  process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY = "sk_test_school";
+  t.after(() => { if (previous === undefined) delete process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY; else process.env.PAYSTACK_SCHOOL_FEES_SECRET_KEY = previous; });
+  let calls = 0;
+  let rejectKey = false;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls++;
+    assert.equal(String(input), "https://api.paystack.co/transaction/initialize");
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer sk_test_school");
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.amount, 45000);
+    assert.equal(body.currency, "NGN");
+    assert.equal(body.email, "guardian@example.test");
+    assert.deepEqual(body.channels, ["bank_transfer", "bank"]);
+    assert.equal(JSON.parse(body.metadata).invoice_id, "second");
+    assert.equal(new URL(body.callback_url).searchParams.get("reference"), body.reference);
+    if (rejectKey) return Response.json({ status: false, code: "invalid_key" }, { status: 401 });
+    return Response.json({ status: true, data: { reference: body.reference, access_code: "example_access", authorization_url: "https://checkout.paystack.com/example_access" } });
+  });
+  const req = (invoiceId = "second", amount = 450) => request("/api/student/finance/checkout", { invoiceId, amount });
+  assert.equal((await checkout.POST(req("wrong"))).status, 409);
+  assert.equal(calls, 0);
+  const result = await checkout.POST(req());
+  assert.equal(result.status, 200);
+  const data = await result.json();
+  assert.equal(data.accessCode, "example_access");
+  assert.equal(data.amountKobo, 45000);
+  assert.equal(data.publicKey, undefined);
+  assert.equal(tables.school_fee_checkouts[0].reference, data.reference);
+  assert.equal(tables.school_fee_checkouts[0].mode, "test");
+  assert.equal(tables.school_fee_checkouts[0].student_id, "pupil");
+  assert.equal(tables.school_fee_checkouts[0].invoice_id, "second");
+  rejectKey = true;
+  assert.equal((await checkout.POST(req())).status, 502);
+  assert.equal(tables.school_fee_checkouts.length, 1);
+  assert.equal((await verify.POST(request("/api/verify-paystack-payment", { reference: "GMF-SCHOOL-other" }))).status, 404);
+  assert.equal((await verify.POST(request("/api/verify-paystack-payment", { reference: data.reference, invoice_id: "wrong" }))).status, 404);
+  assert.equal(calls, 2);
+});
