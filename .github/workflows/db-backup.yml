@@ -17,11 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SUPABASE_URL: \${{ secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: \${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       BACKUP_DIR: /tmp/db-backup
       BACKUP_PAGE_SIZE: 100
-      HAS_DEPLOY_KEY: \${{ secrets.BACKUPS_DEPLOY_KEY != '' }}
+      HAS_DEPLOY_KEY: ${{ secrets.BACKUPS_DEPLOY_KEY != '' }}
       BACKUPS_REPO: git@github.com:Tolu-15/gracemark-backups.git
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
       - name: Upload as workflow artifact (30 days)
         uses: actions/upload-artifact@v4
         with:
-          name: db-backup-\${{ github.run_id }}
+          name: db-backup-${{ github.run_id }}
           path: /tmp/db-backup
           retention-days: 30
           if-no-files-found: error
@@ -52,7 +52,7 @@ jobs:
       - name: Push to private backups repo
         if: env.HAS_DEPLOY_KEY == 'true'
         env:
-          DEPLOY_KEY: \${{ secrets.BACKUPS_DEPLOY_KEY }}
+          DEPLOY_KEY: ${{ secrets.BACKUPS_DEPLOY_KEY }}
         run: |
           set -euo pipefail
           install -m 700 -d ~/.ssh
