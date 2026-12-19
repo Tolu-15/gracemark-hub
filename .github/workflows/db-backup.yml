@@ -17,10 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_URL: \${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: \${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       BACKUP_DIR: /tmp/db-backup
-      HAS_DEPLOY_KEY: ${{ secrets.BACKUPS_DEPLOY_KEY != '' }}
+      BACKUP_PAGE_SIZE: 100
+      HAS_DEPLOY_KEY: \${{ secrets.BACKUPS_DEPLOY_KEY != '' }}
       BACKUPS_REPO: git@github.com:Tolu-15/gracemark-backups.git
     steps:
       - uses: actions/checkout@v4
@@ -36,10 +37,14 @@ jobs:
       - name: Dump database to JSON
         run: node scripts/backup_database.js
 
+      - name: Verify backup manifest
+        run: |
+          node -e "const m=require('/tmp/db-backup/_manifest.json'); if (!m.complete || m.failed_tables.length) { console.error(JSON.stringify(m, null, 2)); process.exit(1); } console.log('Verified complete backup:', m.exported_table_count, 'tables');"
+
       - name: Upload as workflow artifact (30 days)
         uses: actions/upload-artifact@v4
         with:
-          name: db-backup-${{ github.run_id }}
+          name: db-backup-\${{ github.run_id }}
           path: /tmp/db-backup
           retention-days: 30
           if-no-files-found: error
@@ -47,7 +52,7 @@ jobs:
       - name: Push to private backups repo
         if: env.HAS_DEPLOY_KEY == 'true'
         env:
-          DEPLOY_KEY: ${{ secrets.BACKUPS_DEPLOY_KEY }}
+          DEPLOY_KEY: \${{ secrets.BACKUPS_DEPLOY_KEY }}
         run: |
           set -euo pipefail
           install -m 700 -d ~/.ssh
@@ -55,7 +60,6 @@ jobs:
           chmod 600 ~/.ssh/backups_key
           ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/backups_key -o IdentitiesOnly=yes"
-
           git clone --depth 1 "$BACKUPS_REPO" "$RUNNER_TEMP/backups-repo"
           cd "$RUNNER_TEMP/backups-repo"
           rm -rf latest && mkdir latest
@@ -69,3 +73,8 @@ jobs:
             git commit -m "Backup $(date -u +%Y-%m-%dT%H:%MZ)"
             git push origin HEAD
           fi
+
+      - name: Explain private backup repository sync
+        if: env.HAS_DEPLOY_KEY != 'true'
+        run: |
+          echo "::warning::BACKUPS_DEPLOY_KEY is not configured. The verified backup is available as a 30-day GitHub Actions artifact, but was not pushed to gracemark-backups."
