@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { requireApiActor } from "@/lib/apiAuth";
 import { PAYMENTS_ENABLED } from "@/lib/features";
-import { buildStudentFinance, findStudentForActor } from "@/lib/financeServer";
+import { buildStudentFinance } from "@/lib/financeServer";
+import { resolveStudentRecord } from "@/lib/cbtAuth";
 import { schoolFeesSecret } from "@/lib/paystackAccounts";
 import { paymentReceiptEmail } from "@/lib/guardianEmail";
 
@@ -10,7 +11,7 @@ export async function POST(req: NextRequest) {
   if (!PAYMENTS_ENABLED) return NextResponse.json({ error: "Payments are disabled." }, { status: 503 });
   const auth = await requireApiActor(req, ["student"], { allowLockedStudent: true });
   if ("response" in auth) return auth.response;
-  const { service, authId, dbUserId, email: accountEmail } = auth.actor;
+  const { service, email: accountEmail } = auth.actor;
   const body = await req.json().catch(() => null);
   const amount = body?.amount;
   const amountKobo = Math.round(amount * 100);
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const student = await findStudentForActor(service, authId, dbUserId);
+    const student = await resolveStudentRecord(auth.actor);
     if (!student) return NextResponse.json({ error: "Student profile unavailable." }, { status: 403 });
     const finance = await buildStudentFinance(service, student.id);
     if (!finance?.invoice || finance.invoice.id !== body.invoiceId || amount > finance.outstandingBalance) {
