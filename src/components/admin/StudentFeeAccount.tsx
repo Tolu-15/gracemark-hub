@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getAuthHeaders } from "@/lib/supabase/client";
 import { formatCurrency as money, formatDate } from "@/lib/schoolFinance";
 import { scheduleInitialLoad } from "@/lib/scheduleInitialLoad";
+import SchoolFeeReceipt from "@/components/student/SchoolFeeReceipt";
 
 type Props = { student: { id: string; name: string; admission_no: string }; onClose: () => void; onChanged: () => void };
 
@@ -123,17 +124,18 @@ export default function StudentFeeAccount({ student, onClose, onChanged }: Props
               <td className="p-2">{p.allocations?.map((a: any, n: number) => <div key={n}>{a.session} · {a.term}: {money(a.amount)}</div>)}</td></tr>)}</tbody>
           </table></div>{!payments.length && <p className="text-sm p-2">No successful school-fee payments recorded.</p>}
         </section>
-        {receipt && <section className="border rounded-lg p-4">
-          <article id="fee-receipt" className="space-y-2"><h3 className="font-bold">School-fee payment receipt</h3>
-            <p>{student.name} · {student.admission_no}</p><p>Receipt: {receipt.receipt_number}</p>
-            <p>Reference: {receipt.reference}</p><p>{formatDate(receipt.paid_at)} · {receipt.channel}</p>
-            <p>School fees credited: {money(receipt.amount)}</p>
-            {receipt.gateway_response?.payer_fee_kobo > 0 && <p>Paystack charge: {money(receipt.gateway_response.payer_fee_kobo / 100)}</p>}
-            <p className="font-bold">Total paid: {money(Number(receipt.amount) + Number(receipt.gateway_response?.payer_fee_kobo || 0) / 100)}</p>
-            {receipt.allocations?.map((a: any, n: number) => <p key={n}>{a.session} · {a.term}: {money(a.amount)}</p>)}
-          </article>
-          <button className="underline mr-4 mt-3" onClick={() => window.print()}>Print receipt</button>
-          <button className="underline" onClick={() => setReceipt(null)}>Close receipt</button>
+        {receipt && <section className="border rounded-lg overflow-hidden">
+          <div id="fee-receipt">
+            <SchoolFeeReceipt receipt={{
+              ...receipt,
+              payment_date: receipt.payment_date || receipt.paid_at,
+              students: { name: student.name, admission_no: student.admission_no },
+              allocations: Array.isArray(receipt.allocations) ? receipt.allocations : [],
+            }} />
+          </div>
+          <div className="px-4 pb-4 print:hidden">
+            <button className="underline" onClick={() => setReceipt(null)}>Close receipt</button>
+          </div>
         </section>}
         <section className="border rounded-lg p-4 space-y-3"><h3 className="font-bold">Approve a discount or scholarship</h3>
           <p className="text-sm text-slate-600">Set the total reduction for one bill. This replaces its previous reduction, not its payments. Enter zero to remove a reduction. Your approval and reason are recorded.</p>
