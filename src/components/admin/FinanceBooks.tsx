@@ -14,6 +14,7 @@ import {
   type Row,
 } from "@/lib/feeBooks";
 import ManualPayment from "./ManualPayment";
+import SchoolFeeReceipt from "@/components/student/SchoolFeeReceipt";
 import "./finance.css";
 
 const url = "/api/admin/finance/books";
@@ -863,6 +864,8 @@ export default function FinanceBooks({
         </>
       )}
       {detail && (
+        <>
+        <style>{`@media print { body * { visibility: hidden !important; } #finance-detail-receipt, #finance-detail-receipt * { visibility: visible !important; } #finance-detail-receipt { position: fixed; inset: 0; background: white; padding: 24px; overflow: visible; } }`}</style>
         <dialog
           ref={(d) => {
             if (d && !d.open) d.showModal();
@@ -915,6 +918,39 @@ export default function FinanceBooks({
               <h2>Refund events</h2>
               <Grid records={details} fields={history} />
             </>
+          )}
+          {Number(detail.Received || 0) > 0 && detail.Status === "success" && (
+            <section className="space-y-3">
+              <h2>Payment receipt</h2>
+              <div id="finance-detail-receipt">
+                <SchoolFeeReceipt
+                  receipt={{
+                    receipt_number: detail.Receipt || detail.Reference,
+                    reference: detail.Reference,
+                    payment_date: detail.Date,
+                    created_at: detail.Date,
+                    amount: Number(detail.Received) / 100,
+                    channel: detail.Method,
+                    students: {
+                      name: detail.Student || "Student",
+                      admission_no: detail.Admission || "—",
+                      classes: { name: detail.Class || "Unassigned" },
+                    },
+                    payment_invoices: {
+                      academic_session: detail.Session || "",
+                      term: detail.Term || "",
+                    },
+                    allocations: allocations.map((part) => ({
+                      session: String(part.Session || ""),
+                      term: String(part.Term || ""),
+                      amount: Number(part.Credit || 0) / 100,
+                      excess: Number(part.Excess || 0) / 100,
+                      refunded: Number(part.Returned || 0) / 100,
+                    })),
+                  }}
+                />
+              </div>
+            </section>
           )}
           {allocations.map((p) => {
             const pending = details.find(
@@ -1043,6 +1079,7 @@ export default function FinanceBooks({
             );
           })}
         </dialog>
+        </>
       )}
     </div>
   );
