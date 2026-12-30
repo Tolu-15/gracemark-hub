@@ -17,6 +17,7 @@ import { supabase } from "@/lib/supabase/client";
 import ChristmasCap, { SeasonalText } from "@/components/shared/ChristmasTrim";
 import PoweredBy from "@/components/shared/PoweredBy";
 import { markLoginPromptsPending } from "@/lib/loginPrompts";
+import ResumptionCountdown from "@/components/shared/ResumptionCountdown";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -207,6 +208,10 @@ export default function LoginPage() {
             className="w-12 h-[2px] mx-auto mb-6"
             style={{ backgroundColor: "#c9a84c" }}
           />
+
+          <div className="mb-5">
+            <ResumptionCountdown />
+          </div>
 
           {error && (
             <div
