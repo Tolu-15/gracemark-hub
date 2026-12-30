@@ -210,7 +210,7 @@ export default function LoginPage() {
           />
 
           <div className="mb-5">
-            <ResumptionCountdown />
+            <ResumptionCountdown compact />
           </div>
 
           {error && (
