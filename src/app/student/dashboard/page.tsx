@@ -13,6 +13,7 @@ import { PAYMENTS_ENABLED } from "@/lib/features";
 import { getAcademicSessions } from "@/lib/academicSessions";
 import { Skeleton, SkeletonValue } from "@/components/shared/Skeleton";
 import AnnouncementsPreview from "@/components/announcements/AnnouncementsPreview";
+import ResumptionCountdown from "@/components/shared/ResumptionCountdown";
 
 interface StudentProfile {
   id: string;
@@ -237,6 +238,9 @@ export default function StudentDashboardPage() {
 
       {/* Main Content */}
       <div className={`p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full flex-1`}>
+        <div className="mb-6">
+          <ResumptionCountdown />
+        </div>
         <AnnouncementsPreview role="student" />
 
         {/* KPI Cards */}
