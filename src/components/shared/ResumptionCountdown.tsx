@@ -20,7 +20,7 @@ function pad(value: number) {
   return String(value).padStart(2, "0");
 }
 
-export default function ResumptionCountdown() {
+export default function ResumptionCountdown({ compact = false }: { compact?: boolean }) {
   const [now, setNow] = useState<number | null>(null);
 
   useEffect(() => {
@@ -35,17 +35,17 @@ export default function ResumptionCountdown() {
   return (
     <section
       aria-label="School resumption countdown"
-      className="w-full rounded-2xl border border-amber-200/80 bg-gradient-to-br from-[#071120] via-[#10233d] to-[#172d4a] p-4 sm:p-5 text-white shadow-lg"
+      className={`w-full rounded-2xl border border-amber-200/80 bg-gradient-to-br from-[#071120] via-[#10233d] to-[#172d4a] text-white shadow-lg ${compact ? "p-3 sm:p-3.5" : "p-4 sm:p-5"}`}
     >
       <div className="flex items-center justify-between gap-3">
         <div>
           <p className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.18em] text-amber-300">
             Gracemark Academy
           </p>
-          <h2 className="mt-1 text-base sm:text-lg font-bold">
+          <h2 className={`mt-1 font-bold ${compact ? "text-sm sm:text-base" : "text-base sm:text-lg"}`}>
             {hasResumed ? "Welcome Back to School!" : "School Resumption Countdown"}
           </h2>
-          <p className="mt-1 text-xs text-slate-300">
+          <p className={`mt-1 text-slate-300 ${compact ? "text-[10px] sm:text-[11px]" : "text-xs"}`}>
             {hasResumed
               ? "We wish every student a successful and rewarding term."
               : "A new term, a fresh opportunity to excel."}
@@ -60,22 +60,22 @@ export default function ResumptionCountdown() {
       </div>
 
       {!hasResumed && (
-        <div className="mt-4 grid grid-cols-4 gap-2" aria-live="off">
+        <div className={`grid grid-cols-4 ${compact ? "mt-2.5 gap-1.5" : "mt-4 gap-2"}`} aria-live="off">
           {([
             ["Days", remaining.days],
             ["Hours", remaining.hours],
             ["Minutes", remaining.minutes],
             ["Seconds", remaining.seconds],
           ] as const).map(([label, value]) => (
-            <div key={label} className="rounded-xl border border-white/10 bg-white/[0.08] px-1 py-2.5 text-center">
-              <div className="text-xl sm:text-2xl font-extrabold tabular-nums tracking-tight">{label === "Days" ? value : pad(value)}</div>
+            <div key={label} className={`rounded-xl border border-white/10 bg-white/[0.08] px-1 text-center ${compact ? "py-1.5" : "py-2.5"}`}>
+              <div className={`font-extrabold tabular-nums tracking-tight ${compact ? "text-base sm:text-lg" : "text-xl sm:text-2xl"}`}>{label === "Days" ? value : pad(value)}</div>
               <div className="mt-0.5 text-[9px] sm:text-[10px] font-semibold uppercase tracking-wider text-slate-300">{label}</div>
             </div>
           ))}
         </div>
       )}
 
-      <div className="mt-3 flex items-center gap-2 border-t border-white/10 pt-3 text-xs text-slate-200">
+      <div className={`flex items-center gap-2 border-t border-white/10 text-slate-200 ${compact ? "mt-2 pt-2 text-[10px] sm:text-[11px]" : "mt-3 pt-3 text-xs"}`}>
         <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4 shrink-0 text-amber-300" stroke="currentColor" strokeWidth="1.8">
           <rect x="3.5" y="5" width="17" height="16" rx="2" />
           <path d="M7.5 3v4M16.5 3v4M3.5 9.5h17" strokeLinecap="round" />
