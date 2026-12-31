@@ -110,18 +110,19 @@ export async function buildStudentFinance(service: SupabaseClient, studentId: st
   let invoice: any = null;
   if (enrollment && fee) {
     const { data, error } = await service
-      .from("payment_invoices").select("*").eq("enrollment_id", enrollment.id).eq("fee_structure_id", fee.id).limit(1).maybeSingle();
+      .from("payment_invoices").select("*").eq("enrollment_id", enrollment.id).eq("fee_structure_id", fee.id).eq("bill_kind", "school_fee").limit(1).maybeSingle();
     if (error) throw error;
     invoice = data;
   }
 
   // Use the trigger-maintained successful totals, including earlier enrollments.
-  const summary = feeBalance(await studentBills(service, studentId), session, termCode);
+  const allBills = await studentBills(service, studentId);
+  const summary = feeBalance(allBills, session, termCode);
   const { current, open, ...totals } = summary;
-  const target = current.find(b => b.row.id === invoice?.id) || current[0] || open.at(-1);
+  const target = current.find(b => b.row.id === invoice?.id) || current.find(b => b.row.bill_kind !== "individual") || current[0] || open.at(-1);
   // A class transfer may retain an already-issued bill for the original schedule.
   // Display that schedule rather than showing unrelated items from the new class.
-  const currentBill = current.find(b => b.row.id === invoice?.id) || current[0];
+  const currentBill = current.find(b => b.row.id === invoice?.id) || current.find(b => b.row.bill_kind !== "individual") || current[0];
   const billedFeeId = (currentBill?.row as (FeeInvoice & { fee_structure_id?: string }) | undefined)?.fee_structure_id;
   if (billedFeeId && billedFeeId !== fee?.id) {
     const { data, error } = await service.from("fee_structures").select("*").eq("id", billedFeeId).maybeSingle();
@@ -144,6 +145,11 @@ export async function buildStudentFinance(service: SupabaseClient, studentId: st
 
   return {
     student, session, termCode, termName, className,
+    individualBills: allBills.filter(b => (b as any).bill_kind === "individual").map(b => {
+      const f = Array.isArray(b.fee_structures) ? b.fee_structures[0] : b.fee_structures;
+      const a = f && (Array.isArray(f.academic_sessions) ? f.academic_sessions[0] : f.academic_sessions);
+      return { ...b, academic_session: a?.name || "", term: TERM_NAMES[f?.term || ""] || "" };
+    }),
     feeStructure: fee && current.length
       ? { ...fee, fee_items: readFeeItems(fee) }
       : null,
@@ -412,7 +418,11 @@ export async function recordFeePayment(service: SupabaseClient, payment: FeePaym
   const session = Array.isArray(fee?.academic_sessions) ? fee.academic_sessions[0] : fee?.academic_sessions;
   if (!session?.name || !fee?.term) throw new Error("Invoice period is missing.");
   const { open } = feeBalance(invoices, session.name, fee.term);
-  const { parts, remaining } = allocateFees(open, amount);
+  const individual = (target as any).bill_kind === "individual";
+  const allocation = individual
+    ? [{ row: target, due: Math.max(0, kobo(target.total_amount) - kobo(target.amount_paid)) }].filter(b => b.due > 0)
+    : open;
+  const { parts, remaining } = allocateFees(allocation, amount);
   if (remaining > 0) {
     if (gateway === "manual") {
       return { ok: false as const, status: 409, error: "Amount exceeds outstanding fees. Refresh the balance and try again." };

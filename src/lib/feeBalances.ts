@@ -11,6 +11,9 @@ export interface FeeInvoice {
   amount_paid: number | string;
   status: string;
   due_date?: string | null;
+  bill_kind?: "school_fee" | "individual";
+  description?: string | null;
+  fee_override_amount?: number | string | null;
   fee_structures: Join<{ term: string; class_id?: string; academic_sessions: Join<{ name: string }> }>;
 }
 

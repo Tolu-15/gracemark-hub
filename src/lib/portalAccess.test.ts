@@ -285,12 +285,12 @@ function schoolFees(t: import("node:test").TestContext) {
   };
   tables.fee_structures.push({ id: "fee2", class_id: "A", academic_session_id: "now-id", term: "term2", total_amount: 60000 });
   tables.payment_invoices.push({
-    id: "first", student_id: "pupil", status: "partially_paid", total_amount: 50000, amount_paid: 30000,
+    id: "first", bill_kind: "school_fee", student_id: "pupil", status: "partially_paid", total_amount: 50000, amount_paid: 30000,
     fee_structures: { term: "term1", academic_sessions: { name: "2026/2027" } }, payment_transactions: [],
   });
   // The database billing trigger has already issued the current-term invoice.
   tables.payment_invoices.push({
-    id: "second", enrollment_id: "enr", student_id: "pupil", fee_structure_id: "fee2",
+    id: "second", bill_kind: "school_fee", enrollment_id: "enr", student_id: "pupil", fee_structure_id: "fee2",
     status: "issued", total_amount: 60000, amount_paid: 0, payment_transactions: [],
     fee_structures: { term: "term2", academic_sessions: { name: "2026/2027" } },
   });
@@ -907,6 +907,10 @@ test("a confirmed portal-only refund test leaves the payer receipt unchanged", a
 
 
 test("school-fee checkout initializes on the school account, not the public or scratch-card key", async t => {
+  const features = await import("./features");
+  const enabled = features.PAYMENTS_ENABLED;
+  Object.assign(features, { PAYMENTS_ENABLED: true });
+  t.after(() => Object.assign(features, { PAYMENTS_ENABLED: enabled }));
   const tables = schoolFees(t);
   tables.users[0].role = "student";
   tables.students[0].guardian_email = "guardian@example.test";
@@ -950,4 +954,20 @@ test("school-fee checkout initializes on the school account, not the public or s
   assert.equal((await verify.POST(request("/api/verify-paystack-payment", { reference: "GMF-SCHOOL-other" }))).status, 404);
   assert.equal((await verify.POST(request("/api/verify-paystack-payment", { reference: data.reference, invoice_id: "wrong" }))).status, 404);
   assert.equal(calls, 2);
+});
+test("an individual payment credits its own bill instead of older school fees", async t => {
+  const tables = schoolFees(t);
+  tables.payment_invoices.push({
+    id: "individual", bill_kind: "individual", enrollment_id: "enr", student_id: "pupil",
+    fee_structure_id: "fee2", status: "issued", total_amount: 2500, amount_paid: 0, payment_transactions: [],
+    fee_structures: { term: "term2", academic_sessions: { name: "2026/2027" } },
+  });
+  const result = await financeService.recordFeePayment(db.getServiceClient()!, {
+    studentId: "pupil", invoiceId: "individual", reference: "MAN-individual", amount: 1000,
+    gateway: "manual", response: { method: "cash" }, verifiedBy: "admin",
+  });
+  assert.equal(result.ok, true);
+  assert.equal(tables.payment_transactions.length, 1);
+  assert.equal(tables.payment_transactions[0].invoice_id, "individual");
+  assert.equal(tables.payment_transactions[0].amount, 1000);
 });

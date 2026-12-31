@@ -14,6 +14,7 @@ import {
   type Row,
 } from "@/lib/feeBooks";
 import ManualPayment from "./ManualPayment";
+import IndividualBills from "./IndividualBills";
 import SchoolFeeReceipt from "@/components/student/SchoolFeeReceipt";
 import "./finance.css";
 
@@ -27,7 +28,7 @@ const attention =
   "Student Admission Original Reference Excess ExcessRefunded Remaining Date Resolution";
 const history =
   "Student Admission Reference Refund Payment Amount Refunded Via Reason Initiator Initiated Administrator Completed Status Scope";
-const invoice = "Invoice " + identity + " Date Billed Paid Outstanding Status";
+const invoice = "Invoice Description " + identity + " Date Billed Paid Outstanding Status";
 const statement =
   "Student Admission Date Type Invoice Reference Refund Debit Credit Excess Balance";
 const reports = [
@@ -763,7 +764,7 @@ export default function FinanceBooks({
           model.ledger.filter((r) => r.Status === "success"),
           ledger,
         )}
-      {view === "invoices" && grid(model.issued, invoice)}
+      {view === "invoices" && <><IndividualBills data={data} onChanged={load} />{grid(model.issued, invoice)}</>}
       {view === "outstanding" &&
         grid(
           model.issued.filter((b) => b.Outstanding),

@@ -37,6 +37,7 @@ export default function StudentSchoolFeesPage() {
   const [student, setStudent] = useState<any>(null);
   const [financeData, setFinanceData] = useState<any>(null);
   const [payAmount, setPayAmount] = useState<number | "">("");
+  const [billAmounts, setBillAmounts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
   const [paymentMsg, setPaymentMsg] = useState("");
@@ -156,18 +157,20 @@ export default function StudentSchoolFeesPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [student?.id, financeData]);
 
-  const handlePaystackPayment = async () => {
+  const handlePaystackPayment = async (billId?: string, billAmount?: number) => {
     if (paymentInFlight.current || hostedCheckout || pendingRef) return;
-    const amount = Number(payAmount);
+    const amount = Number(billId ? billAmount : payAmount);
     if (!Number.isFinite(amount) || amount < 100 || Math.round(amount * 100) / 100 !== amount) {
       alert("Please enter a valid amount (minimum ₦100).");
       return;
     }
-    if (!financeData?.invoice?.id) {
+    if (!billId && !financeData?.invoice?.id) {
       alert("No invoice is available to pay against yet. Please contact the school.");
       return;
     }
-    if (amount > Number(financeData.outstandingBalance || 0)) {
+    const selected = billId ? financeData?.individualBills?.find((b: any) => b.id === billId) : null;
+    const limit = billId ? (selected ? Math.max(0, Number(selected.total_amount) - Number(selected.amount_paid)) : 0) : Number(financeData.outstandingBalance || 0);
+    if (amount > Math.round(limit * 100) / 100) {
       alert("The amount cannot be more than your outstanding balance.");
       return;
     }
@@ -179,7 +182,7 @@ export default function StudentSchoolFeesPage() {
     try {
       const start = await fetch("/api/student/finance/checkout", {
         method: "POST", headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
-        body: JSON.stringify({ invoiceId: financeData.invoice.id, amount }),
+        body: JSON.stringify({ invoiceId: billId || financeData.invoice.id, amount }),
       });
       const checkout = await start.json();
       if (!start.ok) throw new Error(checkout.error || "Could not start school-fee checkout.");
@@ -265,7 +268,7 @@ export default function StudentSchoolFeesPage() {
         <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between sticky top-0 z-20 shrink-0">
           <div>
             <h1 className="text-xl font-bold text-slate-900">School Fees</h1>
-            <p className="text-xs text-slate-500">View active term fee breakdown and complete online payment.</p>
+            <p className="text-xs text-slate-500">View school fees, individual bills and outstanding balances.</p>
           </div>
           <div className="text-xs font-semibold text-slate-700 bg-slate-100 px-3 py-1.5 rounded-lg">
             {student?.name || "Student"}
@@ -360,12 +363,16 @@ export default function StudentSchoolFeesPage() {
                       <td className="px-5 py-3 text-right font-mono font-semibold">{formatCurrency(item.amount)}</td>
                     </tr>
                   ))}
+                  {financeData.invoice?.fee_override_amount != null && (
+                    <tr><td className="px-5 py-3">Individual fee adjustment</td>
+                      <td className="px-5 py-3 text-right">{formatCurrency(Number(financeData.invoice.fee_override_amount) - Number(fee?.total_amount || 0))}</td></tr>
+                  )}
                   {Number(financeData.invoice?.discount_amount || 0) > 0 && (
                     <tr className="text-emerald-700"><td className="px-5 py-3">Approved {financeData.invoice.discount_kind || "discount"}</td>
                       <td className="px-5 py-3 text-right">−{formatCurrency(financeData.invoice.discount_amount)}</td></tr>
                   )}
                   <tr className="bg-slate-50 font-bold text-slate-900">
-                    <td className="px-5 py-3">{financeData.termName} fees only</td>
+                    <td className="px-5 py-3">{financeData.termName} total including individual bills</td>
                     <td className="px-5 py-3 text-right font-mono">{formatCurrency(financeData.currentTermAmount)}</td>
                   </tr>
                   <tr className="font-bold text-slate-950">
@@ -400,7 +407,7 @@ export default function StudentSchoolFeesPage() {
             {financeData.outstandingBalance > 0 && financeData.outstandingBalance < 100 && (
               <p className="text-sm text-amber-800">Please pay the remaining balance at the school office. Online payments start at ₦100.</p>
             )}
-            {financeData.outstandingBalance >= 100 && <div className="bg-slate-900 text-white rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            {financeData.outstandingBalance >= 100 && financeData.invoice?.bill_kind !== "individual" && <div className="bg-slate-900 text-white rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h3 className="font-bold text-base">Make School Fee Payment</h3>
                 <p className="text-xs text-slate-300">
@@ -422,7 +429,7 @@ export default function StudentSchoolFeesPage() {
                   className="px-3 py-2 bg-slate-800 text-white border border-slate-700 rounded-lg text-xs w-36 outline-none focus:border-yellow-500"
                 />
                 <button
-                  onClick={handlePaystackPayment}
+                  onClick={() => void handlePaystackPayment()}
                   disabled={paying || !!hostedCheckout || !!pendingRef || !financeData.invoice || Number(payAmount) <= 0 || Number(payAmount) > financeData.outstandingBalance}
                   className="px-5 py-2.5 bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-lg transition-colors shadow-md whitespace-nowrap"
                 >
@@ -431,6 +438,27 @@ export default function StudentSchoolFeesPage() {
               </div>
             </div>}
           </div>
+          {!!financeData.individualBills?.length && <section className="bg-white rounded-xl border p-5 space-y-3">
+            <h2 className="font-bold text-lg">Individual bills</h2>
+            {financeData.individualBills.map((b: any) => {
+              const due = ["issued", "overdue", "partially_paid"].includes(b.status)
+                ? Math.max(0, Math.round(Number(b.total_amount) * 100) - Math.round(Number(b.amount_paid) * 100)) / 100 : 0;
+              const amount = billAmounts[b.id] ?? String(due);
+              return <article key={b.id} className="border rounded-lg p-3 space-y-2">
+                <h3 className="font-semibold">{b.description}</h3>
+                <p className="text-xs text-slate-600">{b.invoice_number} · {b.academic_session} · {b.term} · {String(b.status).replaceAll("_", " ")}</p>
+                <p className="text-sm">Billed {formatCurrency(b.total_amount)} · Paid {formatCurrency(b.amount_paid)} · Outstanding {formatCurrency(due)}</p>
+                {b.due_date && <p className="text-xs">Due {b.due_date}</p>}
+                {due >= 100 && <div className="flex flex-wrap gap-2">
+                  <input aria-label={"Amount for " + b.description} type="number" min="100" max={due} step="0.01" value={amount}
+                    className="border rounded p-2 w-32" onChange={e => setBillAmounts(old => ({ ...old, [b.id]: e.target.value }))} />
+                  <button className="rounded bg-slate-900 text-white px-3 py-2" disabled={paying || !!pendingRef || Number(amount) < 100 || Number(amount) > due}
+                    onClick={() => void handlePaystackPayment(b.id, Number(amount))}>Pay this bill</button>
+                </div>}
+                {due > 0 && due < 100 && <p className="text-xs">Please pay this balance at the school office.</p>}
+              </article>;
+            })}
+          </section>}
         </div>
       </div>
     </>

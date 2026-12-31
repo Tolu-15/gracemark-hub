@@ -23,7 +23,12 @@ export async function POST(req: NextRequest) {
     const student = await resolveStudentRecord(auth.actor);
     if (!student) return NextResponse.json({ error: "Student profile unavailable." }, { status: 403 });
     const finance = await buildStudentFinance(service, student.id);
-    if (!finance?.invoice || finance.invoice.id !== body.invoiceId || amount > finance.outstandingBalance) {
+    const individual = finance?.individualBills.find(b => b.id === body?.invoiceId);
+    const individualDue = individual && ["issued", "overdue", "partially_paid"].includes(individual.status)
+      ? Math.max(0, Math.round(Number(individual.total_amount) * 100) - Math.round(Number(individual.amount_paid) * 100)) / 100 : 0;
+    const isIndividual = !!individual;
+    if (!finance || (!isIndividual && !finance.invoice) || (isIndividual ? amount > individualDue :
+        finance.invoice?.id !== body.invoiceId || amount > finance.outstandingBalance)) {
       return NextResponse.json({ error: "Refresh your invoice and check the outstanding balance." }, { status: 409 });
     }
 
@@ -39,6 +44,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "A valid receipt email is required. Contact the school to update your email." }, { status: 422 });
     }
 
+    const invoiceId = isIndividual ? individual!.id : finance.invoice!.id;
     const reference = "GMF-SCHOOL-" + randomUUID();
     // Live payments must return to the public portal, not a protected Vercel preview.
     const returnUrl = new URL("/student/school-fees", mode === "live" ? "https://gracemarkportal.com.ng" : req.nextUrl.origin);
@@ -52,8 +58,8 @@ export async function POST(req: NextRequest) {
         channels: ["bank_transfer", "bank"],
         callback_url: callbackUrl.toString(),
         metadata: JSON.stringify({
-          purpose: "school_fees", student_id: student.id, invoice_id: finance.invoice.id,
-          academic_session: finance.session, term: finance.termCode, cancel_action: returnUrl.toString(),
+          purpose: "school_fees", student_id: student.id, invoice_id: invoiceId,
+          academic_session: individual?.academic_session || finance.session, term: finance.termCode, cancel_action: returnUrl.toString(),
         }),
       }),
       cache: "no-store",
@@ -83,7 +89,7 @@ export async function POST(req: NextRequest) {
     }
     // Never expose the payment access code before its immutable ownership record is saved.
     const { error } = await service.from("school_fee_checkouts").insert({
-      reference, student_id: student.id, invoice_id: finance.invoice.id,
+      reference, student_id: student.id, invoice_id: invoiceId,
       amount_kobo: amountKobo, mode,
     });
     if (error) return NextResponse.json({ error: "Could not save the checkout. Please try again." }, { status: 503 });

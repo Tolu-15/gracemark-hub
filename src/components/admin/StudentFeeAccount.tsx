@@ -106,7 +106,7 @@ export default function StudentFeeAccount({ student, onClose, onChanged }: Props
           <div className="overflow-x-auto"><table className="w-full text-sm text-left">
             <thead><tr>{["Invoice / period", "Before reduction", "Reduction", "Net billed", "Paid", "Balance", "Status"].map(h => <th className="p-2 border-b" key={h}>{h}</th>)}</tr></thead>
             <tbody>{invoices.map(i => <tr key={i.id}>
-              <td className="p-2">{i.invoice_number}<br />{i.academic_session} · {i.term}</td>
+              <td className="p-2">{i.description || i.invoice_number}<br />{i.invoice_number} · {i.academic_session} · {i.term}</td>
               <td className="p-2">{money(Number(i.total_amount) + Number(i.discount_amount || 0))}</td>
               <td className="p-2">{money(i.discount_amount)}<br />{i.discount_kind}</td>
               <td className="p-2">{money(i.total_amount)}</td><td className="p-2">{money(i.amount_paid)}</td>

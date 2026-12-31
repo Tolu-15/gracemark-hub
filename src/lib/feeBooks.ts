@@ -17,6 +17,8 @@ export interface Books {
     previous: number | null;
     amount: number;
     previous_due: string | null;
+    operation?: string;
+    description?: string;
     due: string | null;
   }[];
   students: { id: string; name: string; admission: string }[];
@@ -29,6 +31,11 @@ export interface Books {
     total_amount: number;
     amount_paid: number;
     discount_amount: number;
+    bill_kind?: "school_fee" | "individual";
+    description?: string | null;
+    fee_override_amount?: number | null;
+    updated_at?: string;
+    due_date?: string | null;
     session: string;
     class: string;
     term: string;
@@ -176,18 +183,28 @@ export function books(data: Books, f: Filters = {}) {
       Term: TERM_NAMES[i.term] || i.term,
       Session: i.session,
       Invoice: i.invoice_number,
+      Description: i.description || "School fees",
       student: s.id,
     };
   };
+  const auditOnly: Row[] = [];
   const issuedBy = new Map<string, string>();
   const revisions = new Map<string, number>();
   for (const event of data.billingEvents || []) {
     if (!invoices.has(event.invoice)) continue;
+    if (event.action === "finance.individual_bill") {
+      if (event.operation === "create") { issuedBy.set(event.invoice, event.actor); continue; }
+      if (event.operation === "cancel") {
+        auditOnly.push({ ...context(event.invoice), Date: event.date, Type: "Bill cancelled",
+          Administrator: event.actor, Reason: event.description || "Individual bill cancelled" });
+        continue;
+      }
+    }
     if (event.action === "finance.auto_billing") {
       issuedBy.set(event.invoice, event.actor);
       continue;
     }
-    if (event.action !== "finance.fee_revision" || event.previous === null)
+    if (!["finance.fee_revision", "finance.fee_override", "finance.individual_bill"].includes(event.action) || event.previous === null)
       continue;
     const delta = kobo(event.amount) - kobo(event.previous);
     revisions.set(event.invoice, (revisions.get(event.invoice) || 0) + delta);
@@ -195,7 +212,7 @@ export function books(data: Books, f: Filters = {}) {
     adjustments.push({
       ...info,
       Date: event.date,
-      Type: "Fee revision",
+      Type: event.action === "finance.fee_override" ? "Individual fee override" : event.action === "finance.individual_bill" ? "Individual bill edit" : "Fee revision",
       Reference: info.Invoice,
       Debit: Math.max(0, delta),
       Credit: Math.max(0, -delta),
@@ -206,7 +223,7 @@ export function books(data: Books, f: Filters = {}) {
             (event.previous_due || "unset") +
             " to " +
             (event.due || "unset")
-          : "Fee schedule updated",
+          : event.description || (event.action === "finance.fee_override" ? "Individual fee override" : "Fee schedule updated"),
       Status: "approved",
     });
   }
@@ -619,6 +636,7 @@ export function books(data: Books, f: Filters = {}) {
     events,
     adjustments,
     audit: [
+      ...auditOnly,
       ...bills,
       ...parts,
       ...events,
